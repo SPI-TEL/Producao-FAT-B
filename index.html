@@ -189,6 +189,8 @@
       return isNaN(num) ? 0 : num;
     };
 
+    const parseValorBR = parseBRL;
+
     const normalizeDDD = (raw) => {
       const s = String(raw || '').toUpperCase().trim();
       if (!s) return 'N/I';
@@ -197,6 +199,67 @@
       const m = s.match(/(\d{2})/);
       if (m) return `DDD ${m[1]}`;
       return s;
+    };
+
+    const MONTH_MAP = [
+      { idx: 1, abrev: 'Jan', keys: ['JANEIRO', 'JAN'] },
+      { idx: 2, abrev: 'Fev', keys: ['FEVEREIRO', 'FEV', 'FEB'] },
+      { idx: 3, abrev: 'Mar', keys: ['MARÇO', 'MARCO', 'MAR'] },
+      { idx: 4, abrev: 'Abr', keys: ['ABRIL', 'ABR', 'APR'] },
+      { idx: 5, abrev: 'Mai', keys: ['MAIO', 'MAI', 'MAY'] },
+      { idx: 6, abrev: 'Jun', keys: ['JUNHO', 'JUN'] },
+      { idx: 7, abrev: 'Jul', keys: ['JULHO', 'JUL'] },
+      { idx: 8, abrev: 'Ago', keys: ['AGOSTO', 'AGO', 'AUG'] },
+      { idx: 9, abrev: 'Set', keys: ['SETEMBRO', 'SET', 'SEP'] },
+      { idx: 10, abrev: 'Out', keys: ['OUTUBRO', 'OUT', 'OCT'] },
+      { idx: 11, abrev: 'Nov', keys: ['NOVEMBRO', 'NOV'] },
+      { idx: 12, abrev: 'Dez', keys: ['DEZEMBRO', 'DEZ', 'DEC'] }
+    ];
+
+    const normalizarMes = (texto) => {
+      if (texto === null || texto === undefined) return 'Pendente';
+      const raw = String(texto).trim();
+      if (!raw) return 'Pendente';
+      const t = raw.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (t.includes('PENDENTE') || t.includes('SEM MEDI') || t === '-' || t === '#N/A') return 'Pendente';
+
+      // Match numeric formats like 12/2026, 2026-12, 12-26
+      const mNumYearFirst = t.match(/^(20\d{2})[\/\-](\d{1,2})/);
+      if (mNumYearFirst) {
+        const ano = mNumYearFirst[1];
+        const mesNum = parseInt(mNumYearFirst[2], 10);
+        const found = MONTH_MAP.find(m => m.idx === mesNum);
+        if (found) return `${found.abrev}/${ano}`;
+      }
+      const mNumMonthFirst = t.match(/^(\d{1,2})[\/\-](20\d{2}|\d{2})$/);
+      if (mNumMonthFirst) {
+        const mesNum = parseInt(mNumMonthFirst[1], 10);
+        let ano = mNumMonthFirst[2];
+        if (ano.length === 2) ano = `20${ano}`;
+        const found = MONTH_MAP.find(m => m.idx === mesNum);
+        if (found) return `${found.abrev}/${ano}`;
+      }
+
+      // Match text formats like "Dezembro 2026", "DEZEMBRO / 2026", "Dez/26"
+      const anoMatch = t.match(/20\d{2}/);
+      const ano = anoMatch ? anoMatch[0] : (t.match(/\/(\d{2})$/) ? `20${t.match(/\/(\d{2})$/)[1]}` : '');
+      for (const m of MONTH_MAP) {
+        if (m.keys.some(k => t.includes(k))) {
+          return ano ? `${m.abrev}/${ano}` : m.abrev;
+        }
+      }
+      return raw;
+    };
+
+    const monthSortKey = (label) => {
+      if (!label || label === 'Pendente') return 999999;
+      const m = String(label).match(/^([A-Za-z]{3})\/(\d{4})$/);
+      if (m) {
+        const found = MONTH_MAP.find(x => x.abrev.toLowerCase() === m[1].toLowerCase());
+        const mesNum = found ? found.idx : 99;
+        return parseInt(m[2], 10) * 100 + mesNum;
+      }
+      return 888888;
     };
 
     const getRowTotal = (row) => (Number(row.valorBaremo) || 0) + (Number(row.valorMateriais) || 0);
@@ -211,10 +274,6 @@
       if (resp === 'VIVO') return 'PRISMA';
       if (est === 'SIM' || est === 'S' || est === 'ESTOQUE' || resp === 'TEL') return 'ESTOQUE';
       return 'SEM_APROVACAO';
-    };
-
-    const MONTH_ORDER = {
-      'Set/2026': 1, 'Out/2026': 2, 'Nov/2026': 3, 'Dez/2026': 4, 'Jan/2027': 5, 'Pendente': 99
     };
 
     // Map raw sheet row array (header=1) or object
@@ -239,7 +298,7 @@
       };
 
       const iCodObra = findCol('Codigo de obra', 'Código de obra', 'Codigo Obra');
-      const iNumOS = findCol('Número OS', 'Numero OS', 'OS', 'N° OS');
+      const iNumOS = findCol('Número OS', 'Numero OS', 'OS', 'N° OS') !== -1 ? findCol('Número OS', 'Numero OS', 'OS', 'N° OS') : 1;
       const iPrio = findCol('Prioridade');
       const iEstoque = findCol('Estoque');
       const iSit = findCol('Situação da Obra', 'Situacao da Obra');
@@ -252,7 +311,7 @@
       const iUltMud = findCol('Data da ultima mudança de estado');
       const iDataCon = findCol('Data/Hora de Conclusão');
       const iDesc = findCol('Descrição OS', 'Descricao OS');
-      const iEstadoOS = 14; // Explicit mapping for Estado OS Prisma
+      const iEstadoOS = 14; // Explicit Column O mapping for Estado OS Prisma
       const iTipoServ = findCol('Tipo de Serviço', 'Tipo de Servico');
       const iUrg = findCol('Urgente');
       const iDDD = findCol('DDD');
@@ -271,8 +330,18 @@
         const row = rows[r];
         if (!row || row.length === 0) continue;
         const numeroOS = get(row, iNumOS);
+        const numeroOSUpper = numeroOS.toUpperCase();
+        if (!numeroOS || numeroOSUpper === 'NÚMERO OS' || numeroOSUpper === 'NUMERO OS' || numeroOSUpper === 'TOTAL') continue;
+
+        const estadoOS = get(row, iEstadoOS) || get(row, findCol('Denominação Estado OS', 'Estado OS'));
+        const estadoUpper = estadoOS.toUpperCase();
+        if (
+          estadoUpper.includes('CANCELAD') ||
+          estadoUpper.includes('ENCERRADO SEM RECOMPOSI') ||
+          estadoUpper.includes('ENCERRADA SEM RECOMPOSI')
+        ) continue;
+
         const site = get(row, iSite);
-        if (!numeroOS && !site) continue;
 
         result.push({
           id: `row-${r}-${Date.now()}`,
@@ -282,21 +351,21 @@
           estoque: get(row, iEstoque),
           situacaoObra: get(row, iSit) || 'Em Analise',
           resp: get(row, iResp),
-          medicao: get(row, iMed) || 'Pendente',
-          periodoEX: get(row, iPerEX) || 'Pendente',
+          medicao: normalizarMes(get(row, iMed)),
+          periodoEX: normalizarMes(get(row, iPerEX)),
           tipoDemanda: get(row, iTipoDem) || 'Normal',
           site,
           dataCriacao: get(row, iDataCri),
           ultimaMudanca: get(row, iUltMud),
           dataConclusao: get(row, iDataCon),
           descricaoOS: get(row, iDesc),
-          estadoOS: get(row, iEstadoOS) || get(row, findCol('Denominação Estado OS', 'Estado OS')),
+          estadoOS,
           tipoServico: get(row, iTipoServ),
           urgente: get(row, iUrg) || '0',
           ddd: normalizeDDD(get(row, iDDD)),
           coordenador: get(row, iCoord) || 'N/I',
-          valorBaremo: parseBRL(iBaremo >= 0 ? row[iBaremo] : 0),
-          valorMateriais: parseBRL(iMat >= 0 ? row[iMat] : 0),
+          valorBaremo: parseValorBR(iBaremo >= 0 ? row[iBaremo] : 0),
+          valorMateriais: parseValorBR(iMat >= 0 ? row[iMat] : 0),
           unidadeNegocio: get(row, iUN),
           tipoSolicitacao: get(row, iTipoSol),
           tipoSite: get(row, iTipoSite),
@@ -501,7 +570,7 @@
       // Filter options
       const medicaoOptions = useMemo(() => {
         const set = new Set(data.map(r => r.medicao || 'Pendente'));
-        return Array.from(set).sort((a, b) => (MONTH_ORDER[a] || 50) - (MONTH_ORDER[b] || 50));
+        return Array.from(set).sort((a, b) => monthSortKey(a) - monthSortKey(b));
       }, [data]);
 
       const dddOptions = useMemo(() => {
@@ -582,7 +651,7 @@
           if (st === 'ESTOQUE') map[m].estoque += val;
           else map[m].producaoTotal += val;
         });
-        return Object.values(map).sort((a, b) => (MONTH_ORDER[a.mes] || 50) - (MONTH_ORDER[b.mes] || 50));
+        return Object.values(map).sort((a, b) => monthSortKey(a.mes) - monthSortKey(b.mes));
       }, [data, filterDDD, filterCoord]);
 
       // Chart 2: Produção por Coordenador (FULL currency label inside base, NO abbreviation)
@@ -979,7 +1048,7 @@
                           <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#334155' : '#e2e8f0'} />
                           <XAxis type="number" tickFormatter={formatBRLShort} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
                           <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fontWeight: 600, fill: darkMode ? '#e2e8f0' : '#334155' }} width={70} />
-                          <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
+                          <Tooltip cursor={{ fill: darkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)' }} formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
                           <Bar dataKey="total" name="Produção Total" fill="#4f46e5" radius={[0, 6, 6, 0]}>
                             <LabelList dataKey="fullLabel" position="insideLeft" fill="#ffffff" style={{ fontSize: '11px', fontWeight: 700 }} offset={10} />
                           </Bar>
@@ -1003,6 +1072,7 @@
                           <XAxis type="number" domain={[0, 100]} tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
                           <YAxis type="category" dataKey="ddd" tick={{ fontSize: 11, fontWeight: 700, fill: darkMode ? '#e2e8f0' : '#334155' }} width={58} />
                           <Tooltip
+                            cursor={{ fill: darkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)' }}
                             formatter={(val, name, props) => {
                               const p = props.payload;
                               if (name === 'Dentro da Meta') return [`${formatBRL(p.dentroMeta)} (${val}%)`, name];
@@ -1012,9 +1082,15 @@
                             contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }}
                           />
                           <Legend wrapperStyle={{ fontSize: '11px' }} />
-                          <Bar dataKey="pctDentro" stackId="meta" name="Dentro da Meta" fill="#4f46e5" />
-                          <Bar dataKey="pctFalta" stackId="meta" name="Restante p/ Meta" fill={darkMode ? '#475569' : '#e2e8f0'} />
-                          <Bar dataKey="pctExtra" stackId="meta" name="Excedente (>125k)" fill="#16a34a" radius={[0, 4, 4, 0]} />
+                          <Bar dataKey="pctDentro" stackId="meta" name="Dentro da Meta" fill="#4f46e5">
+                            <LabelList dataKey="pctDentro" position="center" formatter={(v) => (v >= 8 ? `${Number(v).toFixed(1)}%` : '')} style={{ fill: '#ffffff', fontSize: '10px', fontWeight: 700 }} />
+                          </Bar>
+                          <Bar dataKey="pctFalta" stackId="meta" name="Restante p/ Meta" fill={darkMode ? '#475569' : '#e2e8f0'}>
+                            <LabelList dataKey="pctFalta" position="center" formatter={(v) => (v >= 10 ? `${Number(v).toFixed(1)}%` : '')} style={{ fill: darkMode ? '#e2e8f0' : '#334155', fontSize: '10px', fontWeight: 700 }} />
+                          </Bar>
+                          <Bar dataKey="pctExtra" stackId="meta" name="Excedente (>125k)" fill="#16a34a" radius={[0, 4, 4, 0]}>
+                            <LabelList dataKey="pctExtra" position="center" formatter={(v) => (v >= 8 ? `${Number(v).toFixed(1)}%` : '')} style={{ fill: '#ffffff', fontSize: '10px', fontWeight: 700 }} />
+                          </Bar>
                         </BarChart>
                       </ResponsiveContainer>
                     </div>
@@ -1037,7 +1113,7 @@
                           <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#334155' : '#e2e8f0'} />
                           <XAxis dataKey="ddd" tick={{ fontSize: 11, fontWeight: 700, fill: darkMode ? '#e2e8f0' : '#334155' }} />
                           <YAxis tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
-                          <Tooltip formatter={(val, name, props) => [`${String(val).replace('.', ',')}% (${formatBRL(props.payload.total)})`, 'Participação']} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
+                          <Tooltip cursor={{ fill: darkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)' }} formatter={(val, name, props) => [`${String(val).replace('.', ',')}% (${formatBRL(props.payload.total)})`, 'Participação']} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
                           <Bar dataKey="pct" name="% Produção" fill="#0ea5e9" radius={[6, 6, 0, 0]}>
                             <LabelList dataKey="pctLabel" position="top" style={{ fontSize: '11px', fontWeight: 700, fill: darkMode ? '#e2e8f0' : '#1e293b' }} />
                           </Bar>
@@ -1075,7 +1151,7 @@
                               <BarChart data={miniData} margin={{ top: 22, right: 6, left: 6, bottom: 2 }}>
                                 <XAxis dataKey="name" tick={{ fontSize: 10, fontWeight: 600, fill: darkMode ? '#cbd5e1' : '#475569' }} />
                                 <YAxis hide domain={[0, maxVal]} />
-                                <Tooltip formatter={(v) => formatBRL(v)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 8, fontSize: 11 }} />
+                                <Tooltip cursor={{ fill: darkMode ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)' }} formatter={(v) => formatBRL(v)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 8, fontSize: 11 }} />
                                 <ReferenceLine y={META_POR_DDD} stroke={darkMode ? '#94a3b8' : '#475569'} strokeDasharray="3 3" label={{ value: 'Meta 125k', position: 'insideTopRight', fontSize: 9, fill: darkMode ? '#cbd5e1' : '#475569' }} />
                                 <Bar dataKey="valor" radius={[4, 4, 0, 0]}>
                                   {miniData.map((entry, idx) => <Cell key={`mini-${d.ddd}-${idx}`} fill={entry.fill} />)}
