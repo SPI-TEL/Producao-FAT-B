@@ -17,9 +17,9 @@
         extend: {
           colors: {
             navy: {
-              900: '#0b1426',
-              800: '#13203b',
-              700: '#1c2e54',
+              900: '#0f172a',
+              800: '#1e293b',
+              700: '#334155',
             }
           },
           fontFamily: {
@@ -34,11 +34,11 @@
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <!-- PropTypes (required by Recharts UMD) -->
   <script crossorigin src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
-  <!-- Recharts UMD -->
+  <!-- Recharts 2.12.7 UMD -->
   <script crossorigin src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
   <!-- Babel Standalone -->
   <script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-  <!-- SheetJS (XLSX) -->
+  <!-- SheetJS 0.20.2 -->
   <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
   <style>
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
@@ -60,13 +60,17 @@
   </div>
 
   <script type="text/babel">
-    const { useState, useEffect, useMemo, useRef } = React;
+    const { useState, useEffect, useMemo, useRef, useCallback } = React;
     const {
       ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid,
-      Tooltip, Legend, ReferenceLine, Cell, PieChart, Pie, AreaChart, Area, LabelList
+      Tooltip, Legend, ReferenceLine, Cell, AreaChart, Area, LabelList
     } = Recharts;
 
-    // --- Inline SVG Icons (no external dependency) ---
+    const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vT3qqk5XrK5tpz5ruMulIH2WSdESrCIz2SYAYa4HhIKNB_j7syUN_-zayn7dw8N14fF1VdMBQp7v-IA/pub?gid=1006803647&single=true&output=csv";
+    const META_POR_DDD = 125000;
+    const CURRENT_MONTH = 'Dez/2026';
+
+    // --- 100% Inline SVG Icons ---
     const Icons = {
       Logo: ({ className = "w-6 h-6" }) => (
         <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -90,6 +94,11 @@
         <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
           <path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M16 16h5v5" />
+        </svg>
+      ),
+      Upload: ({ className = "w-4 h-4" }) => (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" x2="12" y1="3" y2="15" />
         </svg>
       ),
       Download: ({ className = "w-4 h-4" }) => (
@@ -154,10 +163,15 @@
       )
     };
 
-    // --- Formatters ---
+    // --- Formatters & Helpers ---
     const formatBRL = (val) => {
       const num = Number(val) || 0;
       return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    };
+
+    const formatBRLNoCents = (val) => {
+      const num = Number(val) || 0;
+      return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
     };
 
     const formatBRLShort = (val) => {
@@ -175,8 +189,22 @@
       return isNaN(num) ? 0 : num;
     };
 
+    const normalizeDDD = (raw) => {
+      const s = String(raw || '').toUpperCase().trim();
+      if (!s) return 'N/I';
+      if (s.includes('CAS')) return 'CAS';
+      if (s.includes('PAA')) return 'PAA';
+      const m = s.match(/(\d{2})/);
+      if (m) return `DDD ${m[1]}`;
+      return s;
+    };
+
     const getRowTotal = (row) => (Number(row.valorBaremo) || 0) + (Number(row.valorMateriais) || 0);
 
+    // Business rule:
+    // PRISMA: Resp === 'VIVO'
+    // ESTOQUE: Estoque is 'Sim'/'S'/'Estoque' or Resp === 'TEL'
+    // SEM_APROVACAO: Everything else ("Aguardando Aprov. VIVO")
     const classifyRow = (row) => {
       const resp = String(row.resp || '').toUpperCase().trim();
       const est = String(row.estoque || '').toUpperCase().trim();
@@ -189,7 +217,128 @@
       'Set/2026': 1, 'Out/2026': 2, 'Nov/2026': 3, 'Dez/2026': 4, 'Jan/2027': 5, 'Pendente': 99
     };
 
-    const CURRENT_MONTH = 'Dez/2026';
+    // Map raw sheet row array (header=1) or object
+    const mapSheetRows = (rows) => {
+      if (!rows || rows.length < 2) return [];
+      // Find header row (first row containing "Número OS" or "Codigo de obra")
+      let headerIdx = 0;
+      for (let i = 0; i < Math.min(5, rows.length); i++) {
+        const line = (rows[i] || []).map(c => String(c || '').toLowerCase());
+        if (line.some(c => c.includes('número os') || c.includes('numero os') || c.includes('codigo de obra'))) {
+          headerIdx = i;
+          break;
+        }
+      }
+      const headers = (rows[headerIdx] || []).map(h => String(h || '').trim());
+      const findCol = (...names) => {
+        for (const n of names) {
+          const idx = headers.findIndex(h => h.toLowerCase() === n.toLowerCase());
+          if (idx !== -1) return idx;
+        }
+        return -1;
+      };
+
+      const iCodObra = findCol('Codigo de obra', 'Código de obra', 'Codigo Obra');
+      const iNumOS = findCol('Número OS', 'Numero OS', 'OS', 'N° OS');
+      const iPrio = findCol('Prioridade');
+      const iEstoque = findCol('Estoque');
+      const iSit = findCol('Situação da Obra', 'Situacao da Obra');
+      const iResp = findCol('Resp', 'Responsável', 'Responsavel') !== -1 ? findCol('Resp', 'Responsável', 'Responsavel') : 5;
+      const iMed = findCol('Medição', 'Medicao') !== -1 ? findCol('Medição', 'Medicao') : 6;
+      const iPerEX = findCol('Periodo EX');
+      const iTipoDem = findCol('Tipo de Demanda');
+      const iSite = findCol('Site');
+      const iDataCri = findCol('Data Criação', 'Data Criacao');
+      const iUltMud = findCol('Data da ultima mudança de estado');
+      const iDataCon = findCol('Data/Hora de Conclusão');
+      const iDesc = findCol('Descrição OS', 'Descricao OS');
+      const iEstadoOS = 14; // Explicit mapping for Estado OS Prisma
+      const iTipoServ = findCol('Tipo de Serviço', 'Tipo de Servico');
+      const iUrg = findCol('Urgente');
+      const iDDD = findCol('DDD');
+      const iCoord = findCol('Coordenadores', 'Coordenador');
+      const iBaremo = findCol('Valor Ponto Baremo', 'Baremo');
+      const iMat = findCol('Valor Materiais Externos', 'Materiais');
+      const iUN = findCol('Denominação Unidade Negócio', 'Unidade Negócio');
+      const iTipoSol = findCol('Denominação Tipo de Solicitação Serviço', 'Tipo Solicitação');
+      const iTipoSite = findCol('Tipo de Site');
+      const iDataPrev = findCol('Data Prevista');
+
+      const get = (row, idx) => (idx >= 0 && row[idx] !== undefined ? String(row[idx]).trim() : '');
+
+      const result = [];
+      for (let r = headerIdx + 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!row || row.length === 0) continue;
+        const numeroOS = get(row, iNumOS);
+        const site = get(row, iSite);
+        if (!numeroOS && !site) continue;
+
+        result.push({
+          id: `row-${r}-${Date.now()}`,
+          codigoObra: get(row, iCodObra),
+          numeroOS,
+          prioridade: get(row, iPrio) || 'Normal',
+          estoque: get(row, iEstoque),
+          situacaoObra: get(row, iSit) || 'Em Analise',
+          resp: get(row, iResp),
+          medicao: get(row, iMed) || 'Pendente',
+          periodoEX: get(row, iPerEX) || 'Pendente',
+          tipoDemanda: get(row, iTipoDem) || 'Normal',
+          site,
+          dataCriacao: get(row, iDataCri),
+          ultimaMudanca: get(row, iUltMud),
+          dataConclusao: get(row, iDataCon),
+          descricaoOS: get(row, iDesc),
+          estadoOS: get(row, iEstadoOS) || get(row, findCol('Denominação Estado OS', 'Estado OS')),
+          tipoServico: get(row, iTipoServ),
+          urgente: get(row, iUrg) || '0',
+          ddd: normalizeDDD(get(row, iDDD)),
+          coordenador: get(row, iCoord) || 'N/I',
+          valorBaremo: parseBRL(iBaremo >= 0 ? row[iBaremo] : 0),
+          valorMateriais: parseBRL(iMat >= 0 ? row[iMat] : 0),
+          unidadeNegocio: get(row, iUN),
+          tipoSolicitacao: get(row, iTipoSol),
+          tipoSite: get(row, iTipoSite),
+          dataPrevista: get(row, iDataPrev)
+        });
+      }
+      return result;
+    };
+
+    // --- Rich Fallback Dataset ---
+    const INITIAL_DATA = [
+      // Dez/2026 - Produção Prisma (Resp = VIVO)
+      { id: '1', codigoObra: '2026751001', numeroOS: '587401102', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.01', dataCriacao: '02/12/2026', ultimaMudanca: '18/12/2026', dataConclusao: '18/12/2026', descricaoOS: 'Recomposição de cabo elétrico 10mm e fibra óptica após furto.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-FV', urgente: '1', ddd: 'DDD 12', coordenador: 'Roberto', valorBaremo: 3200.00, valorMateriais: 88500.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '15/12/2026' },
+      { id: '2', codigoObra: '2026751002', numeroOS: '587401205', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.JAU.04', dataCriacao: '04/12/2026', ultimaMudanca: '19/12/2026', dataConclusao: '19/12/2026', descricaoOS: 'Substituição de retificador de energia e bancos de baterias.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 14', coordenador: 'Matheus', valorBaremo: 4500.00, valorMateriais: 112400.00, unidadeNegocio: 'Jaú', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '10_D', dataPrevista: '18/12/2026' },
+      { id: '3', codigoObra: '2026751003', numeroOS: '587401318', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SOR.08', dataCriacao: '05/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '20/12/2026', descricaoOS: 'Manutenção corretiva em grupo motor gerador (GMG) e QTA.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-OEM', urgente: '1', ddd: 'DDD 15', coordenador: 'Roberto', valorBaremo: 2900.00, valorMateriais: 94200.00, unidadeNegocio: 'Sorocaba', tipoSolicitacao: 'Corretiva', tipoSite: '8_I', dataPrevista: '19/12/2026' },
+      { id: '4', codigoObra: '2026751004', numeroOS: '587401422', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.12', dataCriacao: '06/12/2026', ultimaMudanca: '21/12/2026', dataConclusao: '21/12/2026', descricaoOS: 'Fornecimento e instalação de transformador trifásico 75kVA.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 16', coordenador: 'Kowaski', valorBaremo: 5100.00, valorMateriais: 138000.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_I', dataPrevista: '20/12/2026' },
+      { id: '5', codigoObra: '2026751005', numeroOS: '587401530', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJP.02', dataCriacao: '07/12/2026', ultimaMudanca: '22/12/2026', dataConclusao: '22/12/2026', descricaoOS: 'Ampliação de climatização na sala TX com instalação de 2 splits.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 17', coordenador: 'Kowaski', valorBaremo: 3800.00, valorMateriais: 68500.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '21/12/2026' },
+      { id: '6', codigoObra: '2026751006', numeroOS: '587401645', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PRD.05', dataCriacao: '08/12/2026', ultimaMudanca: '23/12/2026', dataConclusao: '23/12/2026', descricaoOS: 'Recuperação de alambrado, muro e sistema de aterramento.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD 18', coordenador: 'Matheus', valorBaremo: 2400.00, valorMateriais: 76900.00, unidadeNegocio: 'Presidente Prudente', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '22/12/2026' },
+      { id: '7', codigoObra: '2026751007', numeroOS: '587401750', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.11', dataCriacao: '01/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '20/12/2026', descricaoOS: 'Adequação de infraestrutura elétrica e instalação de QGBT.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '1', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 4200.00, valorMateriais: 145300.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '2_B2', dataPrevista: '19/12/2026' },
+      { id: '8', codigoObra: '2026751008', numeroOS: '587401860', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.03', dataCriacao: '03/12/2026', ultimaMudanca: '22/12/2026', dataConclusao: '22/12/2026', descricaoOS: 'Reforma de estrada de acesso e drenagem pluvial no morro.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 3100.00, valorMateriais: 98600.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '20/12/2026' },
+      // Dez/2026 - Estoque (Aprovada pela VIVO, aguardando execução TEL)
+      { id: '9', codigoObra: '2026751009', numeroOS: '587401911', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.TBT.02', dataCriacao: '10/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '', descricaoOS: 'Troca de baterias estacionárias 150Ah em site de acesso.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD 12', coordenador: 'Roberto', valorBaremo: 1800.00, valorMateriais: 48200.00, unidadeNegocio: 'Taubaté', tipoSolicitacao: 'Corretiva', tipoSite: '8_L1', dataPrevista: '05/01/2027' },
+      { id: '10', codigoObra: '2026751010', numeroOS: '587401922', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.BAU.07', dataCriacao: '11/12/2026', ultimaMudanca: '21/12/2026', dataConclusao: '', descricaoOS: 'Instalação de sistema de proteção contra descargas atmosféricas (SPDA).', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 14', coordenador: 'Matheus', valorBaremo: 2100.00, valorMateriais: 39500.00, unidadeNegocio: 'Bauru', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '10_D', dataPrevista: '08/01/2027' },
+      { id: '11', codigoObra: '2026751011', numeroOS: '587401933', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.15', dataCriacao: '12/12/2026', ultimaMudanca: '22/12/2026', dataConclusao: '', descricaoOS: 'Adequação de climatização sala de equipamentos TX.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 16', coordenador: 'Kowaski', valorBaremo: 1950.00, valorMateriais: 52300.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '8_I', dataPrevista: '10/01/2027' },
+      { id: '12', codigoObra: '2026751012', numeroOS: '587401944', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.06', dataCriacao: '14/12/2026', ultimaMudanca: '23/12/2026', dataConclusao: '', descricaoOS: 'Recomposição de cabeamento PP e disjuntor tripolar.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-FV', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 1500.00, valorMateriais: 36800.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '2_B2', dataPrevista: '09/01/2027' },
+      { id: '13', codigoObra: '2026751013', numeroOS: '587401955', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.09', dataCriacao: '15/12/2026', ultimaMudanca: '24/12/2026', dataConclusao: '', descricaoOS: 'Substituição de cabos de fibra óptica aérea rompidos.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-FV', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 1700.00, valorMateriais: 34500.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '12/01/2027' },
+      // Dez/2026 - Sem Aprovação (Aguardando Aprov. VIVO)
+      { id: '14', codigoObra: '2026751014', numeroOS: '587489105', prioridade: 'Alta', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Em Analise', site: 'M.SP.SJC.14', dataCriacao: '26/12/2026', ultimaMudanca: '27/12/2026', dataConclusao: '', descricaoOS: 'Aguardando aprovação VIVO para substituição de cabos de média tensão furtados.', estadoOS: 'Pendente Gerente Aprov. Orçamento', tipoServico: 'COR-FV', urgente: '1', ddd: 'DDD 12', coordenador: 'Roberto', valorBaremo: 1200.00, valorMateriais: 42500.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '15/01/2027' },
+      { id: '15', codigoObra: '2026751015', numeroOS: '587489220', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Em Analise', site: 'M.SP.CAS.18', dataCriacao: '27/12/2026', ultimaMudanca: '28/12/2026', dataConclusao: '', descricaoOS: 'Orçamento enviado para ampliação de sistema de climatização sala TX.', estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 950.00, valorMateriais: 56800.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '18/01/2027' },
+      // Historical Months
+      { id: '16', codigoObra: '2026740101', numeroOS: '586101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.08', dataCriacao: '05/11/2026', ultimaMudanca: '25/11/2026', dataConclusao: '25/11/2026', descricaoOS: 'Manutenção preventiva e corretiva em infraestrutura elétrica.', estadoOS: 'Faturada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 12', coordenador: 'Roberto', valorBaremo: 3800.00, valorMateriais: 142000.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_L1', dataPrevista: '24/11/2026' },
+      { id: '17', codigoObra: '2026740102', numeroOS: '586101200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.04', dataCriacao: '06/11/2026', ultimaMudanca: '26/11/2026', dataConclusao: '26/11/2026', descricaoOS: 'Substituição de cabos de fibra óptica danificados.', estadoOS: 'Faturada', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD 16', coordenador: 'Kowaski', valorBaremo: 4100.00, valorMateriais: 168000.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_I', dataPrevista: '25/11/2026' },
+      { id: '18', codigoObra: '2026740103', numeroOS: '586101300', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.09', dataCriacao: '07/11/2026', ultimaMudanca: '27/11/2026', dataConclusao: '27/11/2026', descricaoOS: 'Ampliação de climatização e troca de compressores.', estadoOS: 'Faturada', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 5200.00, valorMateriais: 195000.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '26/11/2026' },
+      { id: '19', codigoObra: '2026730101', numeroOS: '585101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.JAU.02', dataCriacao: '04/10/2026', ultimaMudanca: '24/10/2026', dataConclusao: '24/10/2026', descricaoOS: 'Readequação de entrada de energia e aterramento.', estadoOS: 'Faturada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 14', coordenador: 'Matheus', valorBaremo: 3400.00, valorMateriais: 128000.00, unidadeNegocio: 'Jaú', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '10_D', dataPrevista: '22/10/2026' },
+      { id: '20', codigoObra: '2026730102', numeroOS: '585101200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.06', dataCriacao: '08/10/2026', ultimaMudanca: '28/10/2026', dataConclusao: '28/10/2026', descricaoOS: 'Recomposição de furto de cabos de cobre 16mm.', estadoOS: 'Faturada', tipoServico: 'COR-FV', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 2900.00, valorMateriais: 154000.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '10_E', dataPrevista: '26/10/2026' },
+      { id: '21', codigoObra: '2026720101', numeroOS: '584101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.SJP.07', dataCriacao: '02/09/2026', ultimaMudanca: '22/09/2026', dataConclusao: '22/09/2026', descricaoOS: 'Troca de baterias e manutenção de GMG.', estadoOS: 'Faturada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD 17', coordenador: 'Kowaski', valorBaremo: 3100.00, valorMateriais: 185000.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'Corretiva', tipoSite: '8_I', dataPrevista: '20/09/2026' },
+      { id: '22', codigoObra: '2026720102', numeroOS: '584101200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.PRD.09', dataCriacao: '05/09/2026', ultimaMudanca: '25/09/2026', dataConclusao: '25/09/2026', descricaoOS: 'Recuperação de estrada de acesso e drenagem.', estadoOS: 'Faturada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD 18', coordenador: 'Matheus', valorBaremo: 2700.00, valorMateriais: 112000.00, unidadeNegocio: 'Presidente Prudente', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '23/09/2026' },
+      // Pendente
+      { id: '23', codigoObra: '#N/A', numeroOS: '587488461', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente', tipoDemanda: 'Em Analise', site: 'F.SP.RIR.RD', dataCriacao: '24/12/2026', ultimaMudanca: '24/12/2026', dataConclusao: '', descricaoOS: 'Transporte e abastecimento de Grupo Motor Gerador (GMG) para atendimento ao TA372478143.', estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 169.62, valorMateriais: 2680.00, unidadeNegocio: 'Apiaí', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '24/03/2027' },
+      { id: '24', codigoObra: '', numeroOS: '587488702', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente', tipoDemanda: 'Em Analise', site: 'M.SP.ABA.CSP.ELTC', dataCriacao: '24/12/2026', ultimaMudanca: '26/12/2026', dataConclusao: '', descricaoOS: 'Fornecimento e instalação de Transformador queimado.', estadoOS: 'Pendente Gerente Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD 16', coordenador: 'Kowaski', valorBaremo: 169.62, valorMateriais: 22050.60, unidadeNegocio: 'Sertãozinho', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_I', dataPrevista: '24/03/2027' },
+      { id: '25', codigoObra: '2026766641', numeroOS: '587488227', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente', tipoDemanda: 'Em Analise', site: 'F.SP.CAS.CE.SAC1.FNC53', dataCriacao: '23/12/2026', ultimaMudanca: '23/12/2026', dataConclusao: '', descricaoOS: 'Necessidade instalação/ampliação split no 2º andar TX devido ao aumento de carga térmica.', estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 169.62, valorMateriais: 59665.53, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '23/03/2027' }
+    ];
 
     // --- Multi-Select Dropdown Component ---
     function MultiSelect({ label, options, selected, onChange, placeholder = "Todos" }) {
@@ -205,11 +354,8 @@
       }, []);
 
       const toggleOption = (opt) => {
-        if (selected.includes(opt)) {
-          onChange(selected.filter(s => s !== opt));
-        } else {
-          onChange([...selected, opt]);
-        }
+        if (selected.includes(opt)) onChange(selected.filter(s => s !== opt));
+        else onChange([...selected, opt]);
       };
 
       const displayText = () => {
@@ -254,48 +400,16 @@
       );
     }
 
-    // --- Realistic Mock Data (Dez/2026 + Historical Months + Pendente) ---
-    const INITIAL_DATA = [
-      // Dez/2026 - Produção Prisma (Resp = VIVO)
-      { id: '1', codigoObra: '2026751001', numeroOS: '587401102', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.01', dataCriacao: '02/12/2026', ultimaMudanca: '18/12/2026', dataConclusao: '18/12/2026', descricaoOS: 'Recomposição de cabo elétrico 10mm e fibra óptica após furto.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-FV', urgente: '1', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 3200.00, valorMateriais: 88500.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '15/12/2026' },
-      { id: '2', codigoObra: '2026751002', numeroOS: '587401205', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.JAU.04', dataCriacao: '04/12/2026', ultimaMudanca: '19/12/2026', dataConclusao: '19/12/2026', descricaoOS: 'Substituição de retificador de energia e bancos de baterias.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 4500.00, valorMateriais: 112400.00, unidadeNegocio: 'Jaú', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '10_D', dataPrevista: '18/12/2026' },
-      { id: '3', codigoObra: '2026751003', numeroOS: '587401318', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SOR.08', dataCriacao: '05/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '20/12/2026', descricaoOS: 'Manutenção corretiva em grupo motor gerador (GMG) e QTA.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-OEM', urgente: '1', ddd: 'DDD15', coordenador: 'Roberto', valorBaremo: 2900.00, valorMateriais: 94200.00, unidadeNegocio: 'Sorocaba', tipoSolicitacao: 'Corretiva', tipoSite: '8_I', dataPrevista: '19/12/2026' },
-      { id: '4', codigoObra: '2026751004', numeroOS: '587401422', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.12', dataCriacao: '06/12/2026', ultimaMudanca: '21/12/2026', dataConclusao: '21/12/2026', descricaoOS: 'Fornecimento e instalação de transformador trifásico 75kVA.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 5100.00, valorMateriais: 138000.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_I', dataPrevista: '20/12/2026' },
-      { id: '5', codigoObra: '2026751005', numeroOS: '587401530', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJP.02', dataCriacao: '07/12/2026', ultimaMudanca: '22/12/2026', dataConclusao: '22/12/2026', descricaoOS: 'Ampliação de climatização na sala TX com instalação de 2 splits.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD17', coordenador: 'Kowaski', valorBaremo: 3800.00, valorMateriais: 68500.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '21/12/2026' },
-      { id: '6', codigoObra: '2026751006', numeroOS: '587401645', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PRD.05', dataCriacao: '08/12/2026', ultimaMudanca: '23/12/2026', dataConclusao: '23/12/2026', descricaoOS: 'Recuperação de alambrado, muro e sistema de aterramento.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD18', coordenador: 'Matheus', valorBaremo: 2400.00, valorMateriais: 76900.00, unidadeNegocio: 'Presidente Prudente', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '22/12/2026' },
-      { id: '7', codigoObra: '2026751007', numeroOS: '587401750', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.11', dataCriacao: '01/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '20/12/2026', descricaoOS: 'Adequação de infraestrutura elétrica e instalação de QGBT.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-SE', urgente: '1', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 4200.00, valorMateriais: 145300.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '2_B2', dataPrevista: '19/12/2026' },
-      { id: '8', codigoObra: '2026751008', numeroOS: '587401860', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.03', dataCriacao: '03/12/2026', ultimaMudanca: '22/12/2026', dataConclusao: '22/12/2026', descricaoOS: 'Reforma de estrada de acesso e drenagem pluvial no morro.', estadoOS: 'Executada - Aguardando Medição VIVO', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 3100.00, valorMateriais: 98600.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '20/12/2026' },
-      // Dez/2026 - Estoque (Aprovada pela VIVO, aguardando execução TEL)
-      { id: '9', codigoObra: '2026751009', numeroOS: '587401911', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.TBT.02', dataCriacao: '10/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '', descricaoOS: 'Troca de baterias estacionárias 150Ah em site de acesso.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 1800.00, valorMateriais: 48200.00, unidadeNegocio: 'Taubaté', tipoSolicitacao: 'Corretiva', tipoSite: '8_L1', dataPrevista: '05/01/2027' },
-      { id: '10', codigoObra: '2026751010', numeroOS: '587401922', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.BAU.07', dataCriacao: '11/12/2026', ultimaMudanca: '21/12/2026', dataConclusao: '', descricaoOS: 'Instalação de sistema de proteção contra descargas atmosféricas (SPDA).', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 2100.00, valorMateriais: 39500.00, unidadeNegocio: 'Bauru', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '10_D', dataPrevista: '08/01/2027' },
-      { id: '11', codigoObra: '2026751011', numeroOS: '587401933', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.15', dataCriacao: '12/12/2026', ultimaMudanca: '22/12/2026', dataConclusao: '', descricaoOS: 'Adequação de climatização sala de equipamentos TX.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 1950.00, valorMateriais: 52300.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '8_I', dataPrevista: '10/01/2027' },
-      { id: '12', codigoObra: '2026751012', numeroOS: '587401944', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.06', dataCriacao: '14/12/2026', ultimaMudanca: '23/12/2026', dataConclusao: '', descricaoOS: 'Recomposição de cabeamento PP e disjuntor tripolar.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-FV', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 1500.00, valorMateriais: 36800.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '2_B2', dataPrevista: '09/01/2027' },
-      { id: '13', codigoObra: '2026751013', numeroOS: '587401955', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.09', dataCriacao: '15/12/2026', ultimaMudanca: '24/12/2026', dataConclusao: '', descricaoOS: 'Substituição de cabos de fibra óptica aérea rompidos.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-FV', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 1700.00, valorMateriais: 34500.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '12/01/2027' },
-      // Dez/2026 - Sem Aprovação (Aguardando Aprov. VIVO)
-      { id: '14', codigoObra: '2026751014', numeroOS: '587489105', prioridade: 'Alta', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Em Analise', site: 'M.SP.SJC.14', dataCriacao: '26/12/2026', ultimaMudanca: '27/12/2026', dataConclusao: '', descricaoOS: 'Aguardando aprovação VIVO para substituição de cabos de média tensão furtados.', estadoOS: 'Pendente Gerente Aprov. Orçamento', tipoServico: 'COR-FV', urgente: '1', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 1200.00, valorMateriais: 42500.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '15/01/2027' },
-      { id: '15', codigoObra: '2026751015', numeroOS: '587489220', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Em Analise', site: 'M.SP.CAS.18', dataCriacao: '27/12/2026', ultimaMudanca: '28/12/2026', dataConclusao: '', descricaoOS: 'Orçamento enviado para ampliação de sistema de climatização sala TX.', estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 950.00, valorMateriais: 56800.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '18/01/2027' },
-      // Historical Months (Nov/2026, Out/2026, Set/2026)
-      { id: '16', codigoObra: '2026740101', numeroOS: '586101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.08', dataCriacao: '05/11/2026', ultimaMudanca: '25/11/2026', dataConclusao: '25/11/2026', descricaoOS: 'Manutenção preventiva e corretiva em infraestrutura elétrica.', estadoOS: 'Faturada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 3800.00, valorMateriais: 142000.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_L1', dataPrevista: '24/11/2026' },
-      { id: '17', codigoObra: '2026740102', numeroOS: '586101200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.04', dataCriacao: '06/11/2026', ultimaMudanca: '26/11/2026', dataConclusao: '26/11/2026', descricaoOS: 'Substituição de cabos de fibra óptica danificados.', estadoOS: 'Faturada', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 4100.00, valorMateriais: 168000.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_I', dataPrevista: '25/11/2026' },
-      { id: '18', codigoObra: '2026740103', numeroOS: '586101300', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.09', dataCriacao: '07/11/2026', ultimaMudanca: '27/11/2026', dataConclusao: '27/11/2026', descricaoOS: 'Ampliação de climatização e troca de compressores.', estadoOS: 'Faturada', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 5200.00, valorMateriais: 195000.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '26/11/2026' },
-      { id: '19', codigoObra: '2026730101', numeroOS: '585101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.JAU.02', dataCriacao: '04/10/2026', ultimaMudanca: '24/10/2026', dataConclusao: '24/10/2026', descricaoOS: 'Readequação de entrada de energia e aterramento.', estadoOS: 'Faturada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 3400.00, valorMateriais: 128000.00, unidadeNegocio: 'Jaú', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '10_D', dataPrevista: '22/10/2026' },
-      { id: '20', codigoObra: '2026730102', numeroOS: '585101200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.06', dataCriacao: '08/10/2026', ultimaMudanca: '28/10/2026', dataConclusao: '28/10/2026', descricaoOS: 'Recomposição de furto de cabos de cobre 16mm.', estadoOS: 'Faturada', tipoServico: 'COR-FV', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 2900.00, valorMateriais: 154000.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '10_E', dataPrevista: '26/10/2026' },
-      { id: '21', codigoObra: '2026720101', numeroOS: '584101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.SJP.07', dataCriacao: '02/09/2026', ultimaMudanca: '22/09/2026', dataConclusao: '22/09/2026', descricaoOS: 'Troca de baterias e manutenção de GMG.', estadoOS: 'Faturada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD17', coordenador: 'Kowaski', valorBaremo: 3100.00, valorMateriais: 185000.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'Corretiva', tipoSite: '8_I', dataPrevista: '20/09/2026' },
-      { id: '22', codigoObra: '2026720102', numeroOS: '584101200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.PRD.09', dataCriacao: '05/09/2026', ultimaMudanca: '25/09/2026', dataConclusao: '25/09/2026', descricaoOS: 'Recuperação de estrada de acesso e drenagem.', estadoOS: 'Faturada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD18', coordenador: 'Matheus', valorBaremo: 2700.00, valorMateriais: 112000.00, unidadeNegocio: 'Presidente Prudente', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '23/09/2026' },
-      // Pendente (Aguardando Aprov. VIVO)
-      { id: '23', codigoObra: '#N/A', numeroOS: '587488461', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente', tipoDemanda: 'Em Analise', site: 'F.SP.RIR.RD', dataCriacao: '24/12/2026', ultimaMudanca: '24/12/2026', dataConclusao: '', descricaoOS: 'Transporte e abastecimento de Grupo Motor Gerador (GMG) para atendimento ao TA372478143 devido à falta de energia comercial (AC).', estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 169.62, valorMateriais: 2680.00, unidadeNegocio: 'Apiaí', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '24/03/2027' },
-      { id: '24', codigoObra: '', numeroOS: '587488702', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente', tipoDemanda: 'Em Analise', site: 'M.SP.ABA.CSP.ELTC', dataCriacao: '24/12/2026', ultimaMudanca: '26/12/2026', dataConclusao: '', descricaoOS: 'Fornecimento e instalação de Transformador queimado.', estadoOS: 'Pendente Gerente Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 169.62, valorMateriais: 22050.60, unidadeNegocio: 'Sertãozinho', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_I', dataPrevista: '24/03/2027' },
-      { id: '25', codigoObra: '2026766641', numeroOS: '587488227', prioridade: 'Normal', estoque: '', situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente', tipoDemanda: 'Em Analise', site: 'F.SP.CAS.CE.SAC1.FNC53', dataCriacao: '23/12/2026', ultimaMudanca: '23/12/2026', dataConclusao: '', descricaoOS: 'Necessidade instalação/ampliação split no 2º andar TX devido ao aumento de carga térmica.', estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 169.62, valorMateriais: 59665.53, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '23/03/2027' }
-    ];
-
     function App() {
       const [darkMode, setDarkMode] = useState(false);
       const [activeTab, setActiveTab] = useState('gerencial');
       const [data, setData] = useState(INITIAL_DATA);
-      const [lastSync, setLastSync] = useState('28/12/2026 16:15');
+      const [dataSource, setDataSource] = useState('Base Demonstrativa');
+      const [loading, setLoading] = useState(false);
+      const [lastSync, setLastSync] = useState('28/12/2026 16:35');
       const [toast, setToast] = useState(null);
 
-      // Multi-select global filters (default Mês/Medição to Dez/2026)
+      // Multi-select global filters (default to Dez/2026)
       const [filterMedicao, setFilterMedicao] = useState([CURRENT_MONTH]);
       const [filterDDD, setFilterDDD] = useState([]);
       const [filterCoord, setFilterCoord] = useState([]);
@@ -304,7 +418,7 @@
       const [searchQuery, setSearchQuery] = useState('');
       const [statusPill, setStatusPill] = useState('TODAS');
       const [sortConfig, setSortConfig] = useState({ key: 'valorTotal', direction: 'desc' });
-      const [dddSort, setDddSort] = useState({ key: 'total', direction: 'desc' });
+      const [dddSort, setDddSort] = useState({ key: 'producaoTotal', direction: 'desc' });
 
       // Export menu & modal
       const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -318,7 +432,70 @@
 
       const showToast = (msg, type = 'success') => {
         setToast({ msg, type });
-        setTimeout(() => setToast(null), 3500);
+        setTimeout(() => setToast(null), 4000);
+      };
+
+      // Fetch online CSV from Google Sheets
+      const fetchOnlineCSV = useCallback(async (isManual = false) => {
+        setLoading(true);
+        try {
+          const resp = await fetch(CSV_URL, { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const csvText = await resp.text();
+          const wb = XLSX.read(csvText, { type: 'string' });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+          const parsed = mapSheetRows(rows);
+          if (parsed.length > 0) {
+            setData(parsed);
+            setDataSource('Google Sheets (Online)');
+            const now = new Date();
+            setLastSync(`${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`);
+            if (isManual) showToast(`${parsed.length} O.S. sincronizadas da planilha online!`);
+          } else {
+            if (isManual) showToast('CSV vazio ou formato inesperado. Mantendo base atual.', 'error');
+          }
+        } catch (err) {
+          console.warn('Online CSV fetch failed (CORS/network):', err);
+          if (isManual) {
+            showToast('Não foi possível acessar o CSV online (CORS). Use o botão Importar XLSX.', 'error');
+          }
+        } finally {
+          setLoading(false);
+        }
+      }, []);
+
+      useEffect(() => {
+        fetchOnlineCSV(false);
+      }, [fetchOnlineCSV]);
+
+      // Manual XLSX upload handler
+      const handleImportXLSX = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          try {
+            const arr = new Uint8Array(evt.target.result);
+            const wb = XLSX.read(arr, { type: 'array' });
+            const ws = wb.Sheets[wb.SheetNames[0]];
+            const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+            const mapped = mapSheetRows(rows);
+            if (mapped.length === 0) {
+              showToast('Nenhuma linha válida encontrada na planilha.', 'error');
+              return;
+            }
+            setData(mapped);
+            setDataSource(`Arquivo: ${file.name}`);
+            const now = new Date();
+            setLastSync(`${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`);
+            showToast(`${mapped.length} O.S. importadas com sucesso!`);
+          } catch (err) {
+            showToast('Erro ao ler arquivo XLSX: ' + err.message, 'error');
+          }
+        };
+        reader.readAsArrayBuffer(file);
+        e.target.value = '';
       };
 
       // Filter options
@@ -347,39 +524,49 @@
         });
       }, [data, filterMedicao, filterDDD, filterCoord]);
 
-      // KPIs
+      // Business Rules & 6 KPIs
+      // Produção Prisma = Resp === 'VIVO'
+      // Produção Sem Aprovação = Aguardando Aprov. VIVO
+      // Produção Total = Produção Prisma + Sem Aprovação
+      // Estoque = Aprovada aguardando TEL
+      // Projetado = Produção Total + Estoque
+      // META SPI = 125k per DDD
       const kpis = useMemo(() => {
-        let totalVal = 0, totalQty = filteredData.length;
         let prismaVal = 0, prismaQty = 0;
         let semAprovVal = 0, semAprovQty = 0;
         let estoqueVal = 0, estoqueQty = 0;
 
         filteredData.forEach(r => {
           const val = getRowTotal(r);
-          totalVal += val;
           const st = classifyRow(r);
           if (st === 'PRISMA') { prismaVal += val; prismaQty++; }
           else if (st === 'ESTOQUE') { estoqueVal += val; estoqueQty++; }
           else { semAprovVal += val; semAprovQty++; }
         });
 
+        const totalVal = prismaVal + semAprovVal;
+        const totalQty = prismaQty + semAprovQty;
+        const projetadoVal = totalVal + estoqueVal;
+        const projetadoQty = totalQty + estoqueQty;
+
         const uniqueDDDs = filterDDD.length > 0
           ? filterDDD.length
           : Math.max(1, new Set(filteredData.map(r => r.ddd).filter(Boolean)).size);
-        const meta = uniqueDDDs * 125000;
+        const meta = uniqueDDDs * META_POR_DDD;
         const metaPct = meta > 0 ? (totalVal / meta) * 100 : 0;
         const metaVar = totalVal - meta;
 
         return {
-          totalVal, totalQty,
           prismaVal, prismaQty, prismaPct: totalVal > 0 ? (prismaVal / totalVal) * 100 : 0,
           semAprovVal, semAprovQty, semAprovPct: totalVal > 0 ? (semAprovVal / totalVal) * 100 : 0,
-          estoqueVal, estoqueQty, estoquePct: totalVal > 0 ? (estoqueVal / totalVal) * 100 : 0,
+          totalVal, totalQty,
+          estoqueVal, estoqueQty,
+          projetadoVal, projetadoQty,
           meta, metaPct, metaVar, uniqueDDDs
         };
       }, [filteredData, filterDDD]);
 
-      // Chart 1: Evolução Mensal
+      // Chart 1: Evolução Mensal (Produção Total = Prisma + Sem Aprovação)
       const monthlyData = useMemo(() => {
         const base = data.filter(row => {
           if (filterDDD.length > 0 && !filterDDD.includes(row.ddd)) return false;
@@ -389,36 +576,77 @@
         const map = {};
         base.forEach(r => {
           const m = r.medicao || 'Pendente';
-          if (!map[m]) map[m] = { mes: m, total: 0, prisma: 0, estoque: 0, semAprovacao: 0 };
+          if (!map[m]) map[m] = { mes: m, producaoTotal: 0, estoque: 0 };
           const val = getRowTotal(r);
-          map[m].total += val;
           const st = classifyRow(r);
-          if (st === 'PRISMA') map[m].prisma += val;
-          else if (st === 'ESTOQUE') map[m].estoque += val;
-          else map[m].semAprovacao += val;
+          if (st === 'ESTOQUE') map[m].estoque += val;
+          else map[m].producaoTotal += val;
         });
         return Object.values(map).sort((a, b) => (MONTH_ORDER[a.mes] || 50) - (MONTH_ORDER[b.mes] || 50));
       }, [data, filterDDD, filterCoord]);
 
-      // DDD Summary Table
+      // Chart 2: Produção por Coordenador (FULL currency label inside base, NO abbreviation)
+      const coordSummary = useMemo(() => {
+        const map = {};
+        filteredData.forEach(r => {
+          const st = classifyRow(r);
+          if (st === 'ESTOQUE') return; // Produção Total = Prisma + Sem Aprovação
+          const c = r.coordenador || 'Sem Coord.';
+          if (!map[c]) map[c] = { name: c, total: 0 };
+          map[c].total += getRowTotal(r);
+        });
+        return Object.values(map)
+          .sort((a, b) => b.total - a.total)
+          .map(item => ({ ...item, fullLabel: formatBRL(item.total) }));
+      }, [filteredData]);
+
+      // DDD Summary Table + Mini-Charts + 100% Stacked Meta Chart
       const dddSummary = useMemo(() => {
         const map = {};
         filteredData.forEach(r => {
           const d = r.ddd || 'N/I';
-          if (!map[d]) map[d] = { ddd: d, total: 0, qty: 0, prisma: 0, estoque: 0, semAprovacao: 0, meta: 125000 };
+          if (!map[d]) {
+            map[d] = {
+              ddd: d,
+              coordenador: r.coordenador || '-',
+              prisma: 0, semAprovacao: 0, estoque: 0,
+              qtyPrisma: 0, qtySemAprov: 0, qtyEstoque: 0,
+              meta: META_POR_DDD
+            };
+          }
           const val = getRowTotal(r);
-          map[d].total += val;
-          map[d].qty += 1;
           const st = classifyRow(r);
-          if (st === 'PRISMA') map[d].prisma += val;
-          else if (st === 'ESTOQUE') map[d].estoque += val;
-          else map[d].semAprovacao += val;
+          if (st === 'PRISMA') { map[d].prisma += val; map[d].qtyPrisma++; }
+          else if (st === 'ESTOQUE') { map[d].estoque += val; map[d].qtyEstoque++; }
+          else { map[d].semAprovacao += val; map[d].qtySemAprov++; }
         });
-        const arr = Object.values(map).map(item => ({
-          ...item,
-          pctMeta: (item.total / item.meta) * 100,
-          variacao: item.total - item.meta
-        }));
+
+        const arr = Object.values(map).map(item => {
+          const producaoTotal = item.prisma + item.semAprovacao;
+          const projetado = producaoTotal + item.estoque;
+          const pctMeta = (producaoTotal / item.meta) * 100;
+          const variacao = producaoTotal - item.meta;
+
+          // 100% stacked bar segments relative to meta (125k)
+          const dentroMeta = Math.min(producaoTotal, item.meta);
+          const restanteCinza = Math.max(item.meta - producaoTotal, 0);
+          const excedenteVerde = Math.max(producaoTotal - item.meta, 0);
+          const base = Math.max(item.meta, producaoTotal);
+
+          return {
+            ...item,
+            producaoTotal,
+            projetado,
+            pctMeta,
+            variacao,
+            qtyTotal: item.qtyPrisma + item.qtySemAprov,
+            pctDentro: Number(((dentroMeta / base) * 100).toFixed(2)),
+            pctFalta: Number(((restanteCinza / base) * 100).toFixed(2)),
+            pctExtra: Number(((excedenteVerde / base) * 100).toFixed(2)),
+            dentroMeta, restanteCinza, excedenteVerde
+          };
+        });
+
         arr.sort((a, b) => {
           const va = a[dddSort.key], vb = b[dddSort.key];
           if (typeof va === 'string') return dddSort.direction === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
@@ -427,36 +655,16 @@
         return arr;
       }, [filteredData, dddSort]);
 
-      // Chart 2: Produção por Coordenador (white data label inside base)
-      const coordSummary = useMemo(() => {
-        const map = {};
-        filteredData.forEach(r => {
-          const c = r.coordenador || 'Sem Coord.';
-          if (!map[c]) map[c] = { name: c, total: 0 };
-          map[c].total += getRowTotal(r);
-        });
-        return Object.values(map)
-          .sort((a, b) => b.total - a.total)
-          .map(item => ({ ...item, labelShort: formatBRLShort(item.total) }));
-      }, [filteredData]);
-
-      // Chart 3: Composição por Status (Donut with data labels)
-      const statusComposition = useMemo(() => [
-        { name: 'Produção Prisma (VIVO)', value: kpis.prismaVal, qty: kpis.prismaQty, pct: kpis.prismaPct, color: '#10b981' },
-        { name: 'Estoque (Aguard. TEL)', value: kpis.estoqueVal, qty: kpis.estoqueQty, pct: kpis.estoquePct, color: '#3b82f6' },
-        { name: 'Sem Aprovação', value: kpis.semAprovVal, qty: kpis.semAprovQty, pct: kpis.semAprovPct, color: '#f59e0b' }
-      ], [kpis]);
-
-      // Chart 4: Distribuição % por Regional
+      // Chart 4: Distribuição % por Regional (based on Produção Total)
       const regionalPctData = useMemo(() => {
         const totalAll = kpis.totalVal || 1;
         return [...dddSummary]
-          .sort((a, b) => b.total - a.total)
+          .sort((a, b) => b.producaoTotal - a.producaoTotal)
           .map(d => ({
             ddd: d.ddd,
-            total: d.total,
-            pct: Number(((d.total / totalAll) * 100).toFixed(1)),
-            pctLabel: `${((d.total / totalAll) * 100).toFixed(1).replace('.', ',')}%`
+            total: d.producaoTotal,
+            pct: Number(((d.producaoTotal / totalAll) * 100).toFixed(1)),
+            pctLabel: `${((d.producaoTotal / totalAll) * 100).toFixed(1).replace('.', ',')}%`
           }));
       }, [dddSummary, kpis.totalVal]);
 
@@ -484,105 +692,38 @@
         return rows;
       }, [filteredData, searchQuery, statusPill, sortConfig]);
 
-      // Handlers
-      const toggleSort = (key) => {
-        setSortConfig(prev => ({ key, direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc' }));
-      };
-      const toggleDddSort = (key) => {
-        setDddSort(prev => ({ key, direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc' }));
-      };
+      // Sorting toggles
+      const toggleSort = (key) => setSortConfig(prev => ({ key, direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc' }));
+      const toggleDddSort = (key) => setDddSort(prev => ({ key, direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc' }));
 
-      const handleImportXLSX = (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (evt) => {
-          try {
-            const wb = XLSX.read(evt.target.result, { type: 'binary' });
-            const ws = wb.Sheets[wb.SheetNames[0]];
-            const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
-            const mapped = json.map((row, idx) => {
-              const keys = Object.keys(row);
-              const get = (...names) => {
-                for (const n of names) {
-                  const found = keys.find(k => k.toLowerCase().trim() === n.toLowerCase().trim());
-                  if (found !== undefined && row[found] !== '') return row[found];
-                }
-                return '';
-              };
-              const colOValue = keys[14] ? row[keys[14]] : '';
-              return {
-                id: `imp-${idx}-${Date.now()}`,
-                codigoObra: String(get('Codigo de obra', 'Código de obra', 'Codigo Obra')),
-                numeroOS: String(get('Número OS', 'Numero OS', 'OS', 'N° OS')),
-                prioridade: String(get('Prioridade') || 'Normal'),
-                estoque: String(get('Estoque')),
-                situacaoObra: String(get('Situação da Obra', 'Situacao da Obra') || 'Em Analise'),
-                resp: String(get('Resp', 'Responsável', 'Responsavel')),
-                medicao: String(get('Medição', 'Medicao') || 'Pendente'),
-                periodoEX: String(get('Periodo EX') || 'Pendente'),
-                tipoDemanda: String(get('Tipo de Demanda') || 'Normal'),
-                site: String(get('Site')),
-                dataCriacao: String(get('Data Criação', 'Data Criacao')),
-                ultimaMudanca: String(get('Data da ultima mudança de estado')),
-                dataConclusao: String(get('Data/Hora de Conclusão')),
-                descricaoOS: String(get('Descrição OS', 'Descricao OS')),
-                estadoOS: String(get('Denominação Estado OS', 'Estado OS') || colOValue),
-                tipoServico: String(get('Tipo de Serviço', 'Tipo de Servico')),
-                urgente: String(get('Urgente') || '0'),
-                ddd: String(get('DDD') || 'N/I'),
-                coordenador: String(get('Coordenadores', 'Coordenador') || 'N/I'),
-                valorBaremo: parseBRL(get('Valor Ponto Baremo', 'Baremo')),
-                valorMateriais: parseBRL(get('Valor Materiais Externos', 'Materiais')),
-                unidadeNegocio: String(get('Denominação Unidade Negócio', 'Unidade Negócio')),
-                tipoSolicitacao: String(get('Denominação Tipo de Solicitação Serviço', 'Tipo Solicitação')),
-                tipoSite: String(get('Tipo de Site')),
-                dataPrevista: String(get('Data Prevista'))
-              };
-            }).filter(r => r.numeroOS || r.site);
-
-            if (mapped.length === 0) {
-              showToast('Nenhuma linha válida encontrada na planilha.', 'error');
-              return;
-            }
-            setData(mapped);
-            const now = new Date();
-            setLastSync(`${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`);
-            showToast(`${mapped.length} O.S. importadas com sucesso!`);
-          } catch (err) {
-            showToast('Erro ao ler arquivo XLSX: ' + err.message, 'error');
-          }
-        };
-        reader.readAsBinaryString(file);
-        e.target.value = '';
-      };
-
+      // Export Excel (3 sheets: Resumo_Gerencial, Detalhamento_DDD, Analitico_OS)
       const handleExportExcel = () => {
         setExportMenuOpen(false);
         try {
           const wb = XLSX.utils.book_new();
           const wsResumo = XLSX.utils.json_to_sheet([
-            { Indicador: 'Produção Total', Valor_RS: kpis.totalVal, Quantidade: kpis.totalQty, Percentual: '100,0%' },
             { Indicador: 'Produção Prisma (VIVO)', Valor_RS: kpis.prismaVal, Quantidade: kpis.prismaQty, Percentual: `${kpis.prismaPct.toFixed(1)}%` },
-            { Indicador: 'Sem Aprovação', Valor_RS: kpis.semAprovVal, Quantidade: kpis.semAprovQty, Percentual: `${kpis.semAprovPct.toFixed(1)}%` },
-            { Indicador: 'Estoque (Aguard. TEL)', Valor_RS: kpis.estoqueVal, Quantidade: kpis.estoqueQty, Percentual: `${kpis.estoquePct.toFixed(1)}%` },
-            { Indicador: 'META SPI', Valor_RS: kpis.meta, Quantidade: kpis.uniqueDDDs, Percentual: `${kpis.metaPct.toFixed(1)}%` }
+            { Indicador: 'Sem Aprovação (Aguardando Aprov. VIVO)', Valor_RS: kpis.semAprovVal, Quantidade: kpis.semAprovQty, Percentual: `${kpis.semAprovPct.toFixed(1)}%` },
+            { Indicador: 'Produção Total (Prisma + Sem Aprov.)', Valor_RS: kpis.totalVal, Quantidade: kpis.totalQty, Percentual: '100,0%' },
+            { Indicador: 'Estoque (Aguard. TEL)', Valor_RS: kpis.estoqueVal, Quantidade: kpis.estoqueQty, Percentual: '-' },
+            { Indicador: 'Projetado (Total + Estoque)', Valor_RS: kpis.projetadoVal, Quantidade: kpis.projetadoQty, Percentual: '-' },
+            { Indicador: 'META SPI (125k / DDD)', Valor_RS: kpis.meta, Quantidade: kpis.uniqueDDDs, Percentual: `${kpis.metaPct.toFixed(1)}%` }
           ]);
           const wsDDD = XLSX.utils.json_to_sheet(dddSummary.map(d => ({
-            DDD: d.ddd, Quantidade: d.qty, Prisma_RS: d.prisma, Estoque_RS: d.estoque,
-            Sem_Aprovacao_RS: d.semAprovacao, Total_RS: d.total, Meta_RS: d.meta,
-            Atingimento_Pct: `${d.pctMeta.toFixed(1)}%`, Variacao_RS: d.variacao
+            DDD: d.ddd, Coordenador: d.coordenador, Prisma_RS: d.prisma, Sem_Aprovacao_RS: d.semAprovacao,
+            Producao_Total_RS: d.producaoTotal, Estoque_RS: d.estoque, Projetado_RS: d.projetado,
+            Meta_125k_RS: d.meta, Atingimento_Pct: `${d.pctMeta.toFixed(1)}%`, Variacao_RS: d.variacao
           })));
           const wsAnalitico = XLSX.utils.json_to_sheet(analiticoRows.map(r => ({
             Codigo_Obra: r.codigoObra, Numero_OS: r.numeroOS, Site: r.site, DDD: r.ddd,
             Coordenador: r.coordenador, Medicao: r.medicao, Resp: r.resp, Estoque: r.estoque,
-            Estado_OS: r.estadoOS, Tipo_Servico: r.tipoServico, Valor_Total: getRowTotal(r),
+            Estado_OS_Prisma: r.estadoOS, Tipo_Servico: r.tipoServico, Valor_FAT_B: getRowTotal(r),
             Descricao_OS: r.descricaoOS
           })));
-          XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo');
-          XLSX.utils.book_append_sheet(wb, wsDDD, 'Por DDD');
-          XLSX.utils.book_append_sheet(wb, wsAnalitico, 'Analítico');
-          XLSX.writeFile(wb, `Producao_SPI_FAT-B_${new Date().toISOString().slice(0, 10)}.xlsx`);
+          XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo_Gerencial');
+          XLSX.utils.book_append_sheet(wb, wsDDD, 'Detalhamento_DDD');
+          XLSX.utils.book_append_sheet(wb, wsAnalitico, 'Analitico_OS');
+          XLSX.writeFile(wb, `Portal_Producao_SPI_FAT-B_${new Date().toISOString().slice(0, 10)}.xlsx`);
           showToast('Arquivo Excel exportado com 3 abas!');
         } catch (err) {
           showToast('Erro ao exportar Excel: ' + err.message, 'error');
@@ -608,7 +749,7 @@
             </div>
           )}
 
-          {/* 1. HEADER */}
+          {/* 1. TOP HEADER BAR (#0f172a) */}
           <header className="bg-navy-900 text-white shadow-md border-b border-slate-800 no-print">
             <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -617,38 +758,59 @@
                 </div>
                 <div>
                   <h1 className="text-lg sm:text-xl font-extrabold tracking-tight leading-tight">
-                    PRODUÇÃO SPI <span className="text-blue-400">(FAT-B)</span>
+                    PORTAL PRODUÇÃO SPI <span className="text-blue-400">(FAT-B)</span>
                   </h1>
-                  <p className="text-xs text-slate-300">Gestão à Vista • Acompanhamento Gerencial</p>
+                  <p className="text-xs text-slate-300">Contrato Vivo • Gestão à Vista</p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
                 <div className="text-right hidden lg:block mr-2">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Última Sincronização</div>
-                  <div className="text-xs font-bold text-emerald-400">{lastSync}</div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">{dataSource}</div>
+                  <div className="text-xs font-bold text-emerald-400">{loading ? 'Sincronizando...' : lastSync}</div>
                 </div>
 
-                <button onClick={() => fileInputRef.current && fileInputRef.current.click()} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer">
-                  <Icons.Refresh className="w-4 h-4" />
-                  <span>Sincronizar / Importar XLSX</span>
+                <button
+                  onClick={() => fetchOnlineCSV(true)}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
+                  title="Sincronizar planilha online"
+                >
+                  <Icons.Refresh className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                  <span>Sincronizar</span>
                 </button>
 
-                <button onClick={() => setDarkMode(!darkMode)} title="Alternar Tema Claro / Escuro" className="p-2 rounded-lg bg-navy-800 hover:bg-navy-700 border border-slate-700 text-amber-300 dark:text-blue-300 transition cursor-pointer">
+                <button
+                  onClick={() => fileInputRef.current && fileInputRef.current.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
+                  title="Importar arquivo .XLSX manualmente"
+                >
+                  <Icons.Upload className="w-4 h-4" />
+                  <span>Importar XLSX</span>
+                </button>
+
+                <button
+                  onClick={() => setDarkMode(!darkMode)}
+                  title="Alternar Tema Claro / Escuro"
+                  className="p-2 rounded-lg bg-navy-800 hover:bg-navy-700 border border-slate-700 text-amber-300 dark:text-blue-300 transition cursor-pointer"
+                >
                   {darkMode ? <Icons.Sun className="w-4 h-4" /> : <Icons.Moon className="w-4 h-4" />}
                 </button>
 
                 <div className="relative">
-                  <button onClick={() => setExportMenuOpen(!exportMenuOpen)} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer">
+                  <button
+                    onClick={() => setExportMenuOpen(!exportMenuOpen)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
+                  >
                     <Icons.Download className="w-4 h-4" />
                     <span>Exportar</span>
                     <Icons.ChevronDown className="w-3.5 h-3.5" />
                   </button>
                   {exportMenuOpen && (
-                    <div className="absolute right-0 mt-2 w-52 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 z-40">
+                    <div className="absolute right-0 mt-2 w-56 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 z-40">
                       <button onClick={handleExportExcel} className="w-full px-4 py-2.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2.5 cursor-pointer">
                         <Icons.FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                        Excel (.xlsx) - 3 Abas
+                        Exportar Excel (.xlsx)
                       </button>
                       <button onClick={() => { setExportMenuOpen(false); window.print(); }} className="w-full px-4 py-2.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2.5 cursor-pointer">
                         <Icons.Printer className="w-4 h-4 text-blue-600" />
@@ -661,15 +823,21 @@
             </div>
           </header>
 
-          {/* 2. NAVIGATION & MULTI-SELECT FILTERS */}
+          {/* 2. NAVIGATION TABS & MULTI-SELECT FILTERS */}
           <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm no-print">
             <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div className="flex items-center gap-2">
-                <button onClick={() => setActiveTab('gerencial')} className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${activeTab === 'gerencial' ? 'bg-navy-900 text-white dark:bg-blue-600 shadow' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`}>
+                <button
+                  onClick={() => setActiveTab('gerencial')}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${activeTab === 'gerencial' ? 'bg-navy-900 text-white dark:bg-blue-600 shadow' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`}
+                >
                   <Icons.BarChart className="w-4 h-4" />
                   Visão Gerencial
                 </button>
-                <button onClick={() => setActiveTab('analitico')} className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${activeTab === 'analitico' ? 'bg-navy-900 text-white dark:bg-blue-600 shadow' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`}>
+                <button
+                  onClick={() => setActiveTab('analitico')}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${activeTab === 'analitico' ? 'bg-navy-900 text-white dark:bg-blue-600 shadow' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`}
+                >
                   <Icons.Table className="w-4 h-4" />
                   Analítico ({analiticoRows.length})
                 </button>
@@ -687,18 +855,18 @@
           <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
             {activeTab === 'gerencial' ? (
               <div className="space-y-5">
-                {/* 5 KPI Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                  {/* Card 1: Produção Total */}
+                {/* 6 KPI CARDS (META SPI slightly narrower on large screens) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.08fr_1.08fr_1.08fr_1.02fr_1.08fr_0.86fr] gap-3">
+                  {/* Card 1: Produção Total (Prisma + Sem Aprovação) */}
                   <div className="bg-navy-900 text-white rounded-2xl p-4 shadow-md border border-slate-800 flex flex-col justify-between">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-blue-300">Produção Total</span>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300">FAT-B</span>
                     </div>
-                    <div className="text-xl font-extrabold tracking-tight">{formatBRL(kpis.totalVal)}</div>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-300">
+                    <div className="text-lg font-extrabold tracking-tight">{formatBRL(kpis.totalVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-[11px] text-slate-300">
                       <span className="font-bold text-white">{kpis.totalQty} O.S.</span>
-                      <span>Base filtrada</span>
+                      <span>Prisma + Sem Aprov.</span>
                     </div>
                   </div>
 
@@ -708,8 +876,8 @@
                       <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Produção Prisma</span>
                       <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">{kpis.prismaPct.toFixed(1)}%</span>
                     </div>
-                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.prismaVal)}</div>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <div className="text-lg font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.prismaVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="font-bold text-slate-700 dark:text-slate-200">{kpis.prismaQty} O.S.</span>
                       <span>Resp. VIVO</span>
                     </div>
@@ -721,8 +889,8 @@
                       <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">Sem Aprovação</span>
                       <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">{kpis.semAprovPct.toFixed(1)}%</span>
                     </div>
-                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.semAprovVal)}</div>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <div className="text-lg font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.semAprovVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="font-bold text-slate-700 dark:text-slate-200">{kpis.semAprovQty} O.S.</span>
                       <span>Aguardando Aprov. VIVO</span>
                     </div>
@@ -731,41 +899,54 @@
                   {/* Card 4: Estoque */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Estoque</span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">Aprov. VIVO</span>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">Estoque</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">Aprov. VIVO</span>
                     </div>
-                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.estoqueVal)}</div>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <div className="text-lg font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.estoqueVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="font-bold text-slate-700 dark:text-slate-200">{kpis.estoqueQty} O.S.</span>
-                      <span>Aguardando Exec. TEL</span>
+                      <span>Aguard. Exec. TEL</span>
                     </div>
                   </div>
 
-                  {/* Card 5: META SPI */}
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                  {/* Card 5: Projetado (Produção Total + Estoque) */}
+                  <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl p-4 shadow-sm border border-indigo-200 dark:border-indigo-800/70 flex flex-col justify-between">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">META SPI</span>
-                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${kpis.metaPct >= 100 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">Projetado</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-200/70 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200">Total + Est.</span>
+                    </div>
+                    <div className="text-lg font-extrabold text-indigo-950 dark:text-white">{formatBRL(kpis.projetadoVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                      <span className="font-bold">{kpis.projetadoQty} O.S.</span>
+                      <span>Projeção total</span>
+                    </div>
+                  </div>
+
+                  {/* Card 6: META SPI (Compact) */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">META SPI</span>
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${kpis.metaPct >= 100 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
                         {kpis.metaPct.toFixed(1)}%
                       </span>
                     </div>
-                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.meta)}</div>
-                    <div className="mt-2 flex items-center justify-between text-xs">
-                      <span className={`font-bold ${kpis.metaVar >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                        {kpis.metaVar >= 0 ? '+' : ''}{formatBRL(kpis.metaVar)}
-                      </span>
-                      <span className="text-slate-400">125k / DDD</span>
+                    <div className="text-base font-extrabold text-slate-900 dark:text-white">{formatBRLNoCents(kpis.meta)}</div>
+                    <div className="mt-2 text-[11px] leading-tight">
+                      <div className={`font-bold ${kpis.metaVar >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {kpis.metaVar >= 0 ? '+' : ''}{formatBRLNoCents(kpis.metaVar)}
+                      </div>
+                      <div className="text-[10px] text-slate-400">125k / DDD ({kpis.uniqueDDDs})</div>
                     </div>
                   </div>
                 </div>
 
-                {/* Charts Grid (2x2) */}
+                {/* 2x2 MAIN CHARTS GRID */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {/* Chart 1: Evolução Mensal */}
+                  {/* Chart A: Evolução Mensal */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
                     <div className="mb-4">
                       <h3 className="text-sm font-bold text-slate-900 dark:text-white">Evolução Mensal de Produção (R$)</h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Acompanhamento acumulado por mês de Medição</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Produção Total (Prisma + Sem Aprovação) por mês de Medição</p>
                     </div>
                     <div className="h-64 w-full">
                       <ResponsiveContainer width="100%" height="100%">
@@ -780,17 +961,17 @@
                           <XAxis dataKey="mes" tick={{ fontSize: 11, fontWeight: 600, fill: darkMode ? '#cbd5e1' : '#475569' }} />
                           <YAxis tickFormatter={formatBRLShort} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
                           <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
-                          <Area type="monotone" dataKey="total" name="Produção Total" stroke="#2563eb" strokeWidth={2.5} fillOpacity={1} fill="url(#colorTotal)" />
+                          <Area type="monotone" dataKey="producaoTotal" name="Produção Total" stroke="#2563eb" strokeWidth={2.5} fillOpacity={1} fill="url(#colorTotal)" />
                         </AreaChart>
                       </ResponsiveContainer>
                     </div>
                   </div>
 
-                  {/* Chart 2: Produção por Coordenador (White Data Labels inside base) */}
+                  {/* Chart B: Produção por Coordenador (FULL currency value inside bar, NO abbreviation) */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
                     <div className="mb-4">
                       <h3 className="text-sm font-bold text-slate-900 dark:text-white">Produção por Coordenador (R$)</h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Volume financeiro acumulado na base filtrada</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Valor total completo acumulado na base filtrada</p>
                     </div>
                     <div className="h-64 w-full">
                       <ResponsiveContainer width="100%" height="100%">
@@ -799,68 +980,55 @@
                           <XAxis type="number" tickFormatter={formatBRLShort} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
                           <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fontWeight: 600, fill: darkMode ? '#e2e8f0' : '#334155' }} width={70} />
                           <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
-                          <Bar dataKey="total" name="Total (R$)" fill="#6366f1" radius={[0, 6, 6, 0]}>
-                            <LabelList dataKey="labelShort" position="insideLeft" fill="#ffffff" style={{ fontSize: '11px', fontWeight: 700 }} offset={10} />
+                          <Bar dataKey="total" name="Produção Total" fill="#4f46e5" radius={[0, 6, 6, 0]}>
+                            <LabelList dataKey="fullLabel" position="insideLeft" fill="#ffffff" style={{ fontSize: '11px', fontWeight: 700 }} offset={10} />
                           </Bar>
                         </BarChart>
                       </ResponsiveContainer>
                     </div>
                   </div>
 
-                  {/* Chart 3: Composição por Status (Donut with data labels) */}
+                  {/* Chart C: Meta 125k por DDD — Empilhado 100% */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
-                    <div className="mb-4">
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Composição da Produção por Status</h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Distribuição entre Prisma, Estoque e Sem Aprovação</p>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Meta 125k por DDD — Empilhado 100%</h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Azul: até a meta • Cinza: falta atingir • Verde: excedente</p>
+                      </div>
                     </div>
-                    <div className="h-64 w-full flex flex-col sm:flex-row items-center">
-                      <div className="w-full sm:w-1/2 h-full">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <PieChart>
-                            <Pie
-                              data={statusComposition}
-                              dataKey="value"
-                              nameKey="name"
-                              cx="50%"
-                              cy="50%"
-                              innerRadius={50}
-                              outerRadius={82}
-                              paddingAngle={3}
-                              label={({ pct }) => pct > 3 ? `${pct.toFixed(1).replace('.', ',')}%` : ''}
-                              labelLine={false}
-                            >
-                              {statusComposition.map((entry, idx) => <Cell key={`pie-${idx}`} fill={entry.color} />)}
-                            </Pie>
-                            <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
-                          </PieChart>
-                        </ResponsiveContainer>
-                      </div>
-                      <div className="w-full sm:w-1/2 space-y-2.5 px-2">
-                        {statusComposition.map((item, idx) => (
-                          <div key={idx} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                            <div className="flex items-center gap-2">
-                              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: item.color }}></span>
-                              <div>
-                                <div className="font-semibold text-slate-800 dark:text-slate-200">{item.name}</div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400">{formatBRLShort(item.value)} • {item.pct.toFixed(1).replace('.', ',')}%</div>
-                              </div>
-                            </div>
-                            <span className="font-extrabold text-slate-900 dark:text-white whitespace-nowrap">{item.qty} O.S.</span>
-                          </div>
-                        ))}
-                      </div>
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={dddSummary} layout="vertical" margin={{ top: 5, right: 16, left: 4, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#334155' : '#e2e8f0'} horizontal={false} />
+                          <XAxis type="number" domain={[0, 100]} tickFormatter={(v) => `${v}%`} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
+                          <YAxis type="category" dataKey="ddd" tick={{ fontSize: 11, fontWeight: 700, fill: darkMode ? '#e2e8f0' : '#334155' }} width={58} />
+                          <Tooltip
+                            formatter={(val, name, props) => {
+                              const p = props.payload;
+                              if (name === 'Dentro da Meta') return [`${formatBRL(p.dentroMeta)} (${val}%)`, name];
+                              if (name === 'Restante p/ Meta') return [`${formatBRL(p.restanteCinza)} (${val}%)`, name];
+                              return [`${formatBRL(p.excedenteVerde)} (${val}%)`, name];
+                            }}
+                            contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: '11px' }} />
+                          <Bar dataKey="pctDentro" stackId="meta" name="Dentro da Meta" fill="#4f46e5" />
+                          <Bar dataKey="pctFalta" stackId="meta" name="Restante p/ Meta" fill={darkMode ? '#475569' : '#e2e8f0'} />
+                          <Bar dataKey="pctExtra" stackId="meta" name="Excedente (>125k)" fill="#16a34a" radius={[0, 4, 4, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
                     </div>
                   </div>
 
-                  {/* Chart 4: Distribuição % por Regional */}
+                  {/* Chart D: Distribuição % de Produção por Regional */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
                     <div className="mb-4 flex items-center justify-between">
                       <div>
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white">Distribuição % de Produção por Regional</h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">Participação percentual de cada DDD no valor total</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Participação percentual de cada DDD na Produção Total</p>
                       </div>
                       <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
-                        Total: {formatBRLShort(kpis.totalVal)}
+                        Total: {formatBRLNoCents(kpis.totalVal)}
                       </span>
                     </div>
                     <div className="h-64 w-full">
@@ -879,6 +1047,54 @@
                   </div>
                 </div>
 
+                {/* MINI-CARDS GRID PER DDD (Produção, Estoque, Projetado + Meta 125k ReferenceLine) */}
+                <div>
+                  <div className="flex items-center justify-between mb-2.5">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Acompanhamento por DDD — Produção • Estoque • Projetado (Linha de Meta: R$ 125.000)
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {dddSummary.map(d => {
+                      const miniData = [
+                        { name: 'Produção', valor: d.producaoTotal, fill: '#22c55e' },
+                        { name: 'Estoque', valor: d.estoque, fill: '#f59e0b' },
+                        { name: 'Projetado', valor: d.projetado, fill: '#3b82f6' }
+                      ];
+                      const maxVal = Math.max(145000, d.projetado * 1.18);
+                      return (
+                        <div key={d.ddd} className="bg-white dark:bg-slate-900 rounded-xl p-3.5 border border-slate-200 dark:border-slate-800 shadow-sm">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-sm font-extrabold text-slate-900 dark:text-white">{d.ddd}</span>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${d.pctMeta >= 100 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
+                              {d.pctMeta.toFixed(1)}% da meta
+                            </span>
+                          </div>
+                          <div className="h-44 w-full">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={miniData} margin={{ top: 22, right: 6, left: 6, bottom: 2 }}>
+                                <XAxis dataKey="name" tick={{ fontSize: 10, fontWeight: 600, fill: darkMode ? '#cbd5e1' : '#475569' }} />
+                                <YAxis hide domain={[0, maxVal]} />
+                                <Tooltip formatter={(v) => formatBRL(v)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 8, fontSize: 11 }} />
+                                <ReferenceLine y={META_POR_DDD} stroke={darkMode ? '#94a3b8' : '#475569'} strokeDasharray="3 3" label={{ value: 'Meta 125k', position: 'insideTopRight', fontSize: 9, fill: darkMode ? '#cbd5e1' : '#475569' }} />
+                                <Bar dataKey="valor" radius={[4, 4, 0, 0]}>
+                                  {miniData.map((entry, idx) => <Cell key={`mini-${d.ddd}-${idx}`} fill={entry.fill} />)}
+                                  <LabelList
+                                    dataKey="valor"
+                                    position="top"
+                                    formatter={(v) => formatBRLNoCents(v)}
+                                    style={{ fontSize: '9px', fontWeight: 700, fill: darkMode ? '#e2e8f0' : '#1e293b' }}
+                                  />
+                                </Bar>
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Detalhamento Operacional por DDD Table */}
                 <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
                   <div className="bg-navy-900 text-white px-5 py-3 flex items-center justify-between">
@@ -889,32 +1105,38 @@
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 uppercase text-[11px] font-bold">
-                          <th onClick={() => toggleDddSort('ddd')} className="px-4 py-3 cursor-pointer hover:text-blue-600">DDD ↕</th>
-                          <th onClick={() => toggleDddSort('qty')} className="px-4 py-3 text-center cursor-pointer hover:text-blue-600">Qtde O.S. ↕</th>
-                          <th onClick={() => toggleDddSort('prisma')} className="px-4 py-3 text-right cursor-pointer hover:text-blue-600">Prisma (R$) ↕</th>
-                          <th onClick={() => toggleDddSort('estoque')} className="px-4 py-3 text-right cursor-pointer hover:text-blue-600">Estoque (R$) ↕</th>
-                          <th onClick={() => toggleDddSort('semAprovacao')} className="px-4 py-3 text-right cursor-pointer hover:text-blue-600">Sem Aprov. (R$) ↕</th>
-                          <th onClick={() => toggleDddSort('total')} className="px-4 py-3 text-right cursor-pointer hover:text-blue-600">Total (R$) ↕</th>
-                          <th onClick={() => toggleDddSort('pctMeta')} className="px-4 py-3 text-center cursor-pointer hover:text-blue-600">% Meta ↕</th>
-                          <th onClick={() => toggleDddSort('variacao')} className="px-4 py-3 text-right cursor-pointer hover:text-blue-600">Variação Meta ↕</th>
+                          <th onClick={() => toggleDddSort('ddd')} className="px-3.5 py-3 cursor-pointer hover:text-blue-600">DDD ↕</th>
+                          <th onClick={() => toggleDddSort('coordenador')} className="px-3.5 py-3 cursor-pointer hover:text-blue-600">Coordenador ↕</th>
+                          <th onClick={() => toggleDddSort('prisma')} className="px-3.5 py-3 text-right cursor-pointer hover:text-blue-600">Prisma ↕</th>
+                          <th onClick={() => toggleDddSort('semAprovacao')} className="px-3.5 py-3 text-right cursor-pointer hover:text-blue-600">Sem Aprov. ↕</th>
+                          <th onClick={() => toggleDddSort('producaoTotal')} className="px-3.5 py-3 text-right cursor-pointer hover:text-blue-600">Prod. Total ↕</th>
+                          <th onClick={() => toggleDddSort('estoque')} className="px-3.5 py-3 text-right cursor-pointer hover:text-blue-600">Estoque ↕</th>
+                          <th onClick={() => toggleDddSort('projetado')} className="px-3.5 py-3 text-right cursor-pointer hover:text-blue-600">Projetado ↕</th>
+                          <th className="px-3.5 py-3 text-right">Meta R$ 125k</th>
+                          <th onClick={() => toggleDddSort('pctMeta')} className="px-3.5 py-3 text-center cursor-pointer hover:text-blue-600">% Ating. ↕</th>
+                          <th onClick={() => toggleDddSort('variacao')} className="px-3.5 py-3 text-right cursor-pointer hover:text-blue-600">Variação ↕</th>
+                          <th className="px-3.5 py-3 text-center">Situação</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                         {dddSummary.map((d) => (
                           <tr key={d.ddd} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                            <td className="px-4 py-2.5 font-extrabold text-slate-900 dark:text-white">{d.ddd}</td>
-                            <td className="px-4 py-2.5 text-center font-semibold">{d.qty}</td>
-                            <td className="px-4 py-2.5 text-right text-emerald-600 dark:text-emerald-400 font-semibold">{formatBRL(d.prisma)}</td>
-                            <td className="px-4 py-2.5 text-right text-blue-600 dark:text-blue-400 font-semibold">{formatBRL(d.estoque)}</td>
-                            <td className="px-4 py-2.5 text-right text-amber-600 dark:text-amber-400 font-semibold">{formatBRL(d.semAprovacao)}</td>
-                            <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 dark:text-white">{formatBRL(d.total)}</td>
-                            <td className="px-4 py-2.5 text-center">
-                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${d.pctMeta >= 100 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
-                                {d.pctMeta.toFixed(1)}%
-                              </span>
-                            </td>
-                            <td className={`px-4 py-2.5 text-right font-bold ${d.variacao >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                            <td className="px-3.5 py-2.5 font-extrabold text-slate-900 dark:text-white whitespace-nowrap">{d.ddd}</td>
+                            <td className="px-3.5 py-2.5 text-slate-600 dark:text-slate-300">{d.coordenador}</td>
+                            <td className="px-3.5 py-2.5 text-right text-emerald-600 dark:text-emerald-400 font-semibold whitespace-nowrap">{formatBRL(d.prisma)}</td>
+                            <td className="px-3.5 py-2.5 text-right text-amber-600 dark:text-amber-400 font-semibold whitespace-nowrap">{formatBRL(d.semAprovacao)}</td>
+                            <td className="px-3.5 py-2.5 text-right font-extrabold text-slate-900 dark:text-white whitespace-nowrap">{formatBRL(d.producaoTotal)}</td>
+                            <td className="px-3.5 py-2.5 text-right text-sky-600 dark:text-sky-400 font-semibold whitespace-nowrap">{formatBRL(d.estoque)}</td>
+                            <td className="px-3.5 py-2.5 text-right text-indigo-600 dark:text-indigo-400 font-bold whitespace-nowrap">{formatBRL(d.projetado)}</td>
+                            <td className="px-3.5 py-2.5 text-right text-slate-500 whitespace-nowrap">{formatBRLNoCents(d.meta)}</td>
+                            <td className="px-3.5 py-2.5 text-center font-bold">{d.pctMeta.toFixed(1)}%</td>
+                            <td className={`px-3.5 py-2.5 text-right font-bold whitespace-nowrap ${d.variacao >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                               {d.variacao >= 0 ? '+' : ''}{formatBRL(d.variacao)}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${d.pctMeta >= 100 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
+                                {d.pctMeta >= 100 ? 'Na Meta' : 'Abaixo da Meta'}
+                              </span>
                             </td>
                           </tr>
                         ))}
@@ -976,12 +1198,12 @@
                         <tr key={row.id} onClick={() => setSelectedRow(row)} className="hover:bg-blue-50/60 dark:hover:bg-slate-800/60 cursor-pointer transition">
                           <td className="px-4 py-2.5 font-extrabold text-blue-600 dark:text-blue-400">{row.numeroOS}</td>
                           <td className="px-4 py-2.5 font-semibold text-slate-800 dark:text-slate-200">{row.site}</td>
-                          <td className="px-4 py-2.5 font-bold">{row.ddd}</td>
+                          <td className="px-4 py-2.5 font-bold whitespace-nowrap">{row.ddd}</td>
                           <td className="px-4 py-2.5">{row.coordenador}</td>
-                          <td className="px-4 py-2.5">{row.medicao}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">{row.medicao}</td>
                           <td className="px-4 py-2.5 max-w-[200px] truncate" title={row.estadoOS}>{row.estadoOS}</td>
-                          <td className="px-4 py-2.5">{statusBadge(row)}</td>
-                          <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 dark:text-white">{formatBRL(getRowTotal(row))}</td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">{statusBadge(row)}</td>
+                          <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 dark:text-white whitespace-nowrap">{formatBRL(getRowTotal(row))}</td>
                         </tr>
                       ))}
                       {analiticoRows.length === 0 && (
@@ -996,11 +1218,11 @@
             )}
           </main>
 
-          {/* 4. MODAL COMPACTO (Somente visualização, sem barra de rolagem, sem botão Salvar) */}
+          {/* 4. COMPACT READ-ONLY OS DETAIL MODAL (No Scrollbar, No Save Button) */}
           {selectedRow && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3">
               <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-2xl overflow-hidden flex flex-col">
-                <div className="bg-navy-900 text-white px-5 py-3 flex items-center justify-between shrink-0">
+                <div className="bg-navy-900 text-white px-5 py-3 flex items-center justify-between">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-xl bg-indigo-600/30 border border-indigo-400/30 flex items-center justify-center shrink-0">
                       <Icons.Shield className="w-5 h-5 text-indigo-300" />
@@ -1027,7 +1249,7 @@
                         <div className="text-xs font-bold text-slate-800 dark:text-white mt-0.5">{selectedRow.dataCriacao || '-'} • {selectedRow.tipoServico}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] font-bold uppercase text-slate-400">Regional / U.N.</div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Regional / DDD</div>
                         <div className="text-xs font-bold text-slate-800 dark:text-white mt-0.5">{selectedRow.ddd} ({selectedRow.unidadeNegocio || '-'})</div>
                       </div>
                       <div>
@@ -1041,11 +1263,11 @@
                     </div>
                     <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
                       <div className="text-[10px] font-bold uppercase text-slate-400 mb-0.5">Descrição da O.S.</div>
-                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-snug">{selectedRow.descricaoOS || 'Sem descrição informada.'}</p>
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-snug line-clamp-3">{selectedRow.descricaoOS || 'Sem descrição informada.'}</p>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50">
                     <div className="flex items-center gap-2.5">
                       <div className="w-7 h-7 rounded-lg bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
                         <Icons.AlertTriangle className="w-4 h-4" />
@@ -1085,7 +1307,7 @@
                   </div>
                 </div>
 
-                <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end shrink-0">
+                <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end">
                   <button onClick={() => setSelectedRow(null)} className="px-5 py-2 rounded-lg text-xs font-bold bg-navy-900 hover:bg-navy-800 text-white dark:bg-blue-600 dark:hover:bg-blue-500 transition cursor-pointer">
                     Fechar
                   </button>
