@@ -1,0 +1,1340 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PORTAL PRODUÇÃO SPI (FAT-B)</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            navy: {
+              900: '#0B132B',
+              800: '#111D3B',
+              700: '#1C2C54',
+            }
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          }
+        }
+      }
+    }
+  </script>
+  <!-- Google Fonts: Inter -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- React 18 & Babel -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- PropTypes (required by Recharts UMD) -->
+  <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+  <!-- Recharts -->
+  <script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+  <!-- SheetJS (XLSX) -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #94a3b8;
+      border-radius: 4px;
+    }
+    .dark ::-webkit-scrollbar-thumb {
+      background: #475569;
+    }
+    @media print {
+      .no-print {
+        display: none !important;
+      }
+      body {
+        background: white !important;
+        color: black !important;
+      }
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200 antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+    const {
+      ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid,
+      Tooltip, Legend, ReferenceLine, Cell, PieChart, Pie, AreaChart, Area
+    } = Recharts;
+
+    // --- Helper Components for Lucide Icons ---
+    const Icon = ({ name, className = "w-4 h-4", ...props }) => {
+      const iconRef = useRef(null);
+      useEffect(() => {
+        if (iconRef.current && window.lucide) {
+          iconRef.current.innerHTML = '';
+          const svg = window.lucide.createElement(window.lucide.icons[name]);
+          if (svg) {
+            svg.setAttribute('class', className);
+            iconRef.current.appendChild(svg);
+          }
+        }
+      }, [name, className]);
+      return <span ref={iconRef} className="inline-flex items-center justify-center shrink-0" {...props}></span>;
+    };
+
+    // --- Formatters ---
+    const formatBRL = (val) => {
+      const num = Number(val) || 0;
+      return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    };
+
+    const formatBRLShort = (val) => {
+      const num = Number(val) || 0;
+      if (Math.abs(num) >= 1000000) return `R$ ${(num / 1000000).toFixed(1).replace('.', ',')}M`;
+      if (Math.abs(num) >= 1000) return `R$ ${(num / 1000).toFixed(0)}k`;
+      return `R$ ${num.toFixed(0)}`;
+    };
+
+    const parseBRL = (str) => {
+      if (typeof str === 'number') return str;
+      if (!str) return 0;
+      const cleaned = String(str).replace(/R\$/g, '').replace(/\./g, '').replace(',', '.').trim();
+      const num = parseFloat(cleaned);
+      return isNaN(num) ? 0 : num;
+    };
+
+    // --- Initial Realistic Dataset (Includes User's Exact 10 Rows + 30 Realistic Records) ---
+    const INITIAL_DATA = [
+      // Exact 10 rows provided by user
+      {
+        id: '1', codigoObra: '#N/A', numeroOS: '587488461', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'F.SP.RIR.RD', dataCriacao: '24/12/2026',
+        ultimaMudanca: '24/12/2026 12:23', dataConclusao: '',
+        descricaoOS: 'Serviço referente ao transporte e abastecimento do Grupo Motor Gerador (GMG), para atendimento ao TA372478143, devido à falta de energia elétrica comercial (AC). O local apresenta condições críticas de acesso, sendo possível chegar somente com o auxílio de retroescavadeira ou trator, devido às condições precárias da estrada, que impossibilitam o tráfego de veículos convencionais.',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-OEM', urgente: '0',
+        ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 169.62, valorMateriais: 2680.00,
+        unidadeNegocio: 'Apiai', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E',
+        dataPrevista: '24/03/2027', obsGerais: ''
+      },
+      {
+        id: '2', codigoObra: '', numeroOS: '587487662', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.APC', dataCriacao: '22/12/2026',
+        ultimaMudanca: '27/12/2026 10:19', dataConclusao: '',
+        descricaoOS: 'Foram furtos 3 vias de cabo pp 10 mm cada via com 25 metros totalizando 75 metros furtos',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-FV', urgente: '0',
+        ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 169.62, valorMateriais: 6615.18,
+        unidadeNegocio: 'GUARATINGUETA', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: 'ASS',
+        dataPrevista: '22/03/2027', obsGerais: ''
+      },
+      {
+        id: '3', codigoObra: '', numeroOS: '587488180', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.TB9', dataCriacao: '23/12/2026',
+        ultimaMudanca: '27/12/2026 10:26', dataConclusao: '',
+        descricaoOS: 'Necessario substituicao de 3 fibras de setor tipp lc/lc de 70 metros cortadas por equipe de zeladoria.',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-OEM', urgente: '0',
+        ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 169.62, valorMateriais: 2590.10,
+        unidadeNegocio: 'Taubate', tipoSolicitacao: 'Corretiva', tipoSite: '8_L1',
+        dataPrevista: '23/03/2027', obsGerais: ''
+      },
+      {
+        id: '4', codigoObra: '', numeroOS: '587488558', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'F.SP.JAU.RD', dataCriacao: '24/12/2026',
+        ultimaMudanca: '24/12/2026 15:13', dataConclusao: '',
+        descricaoOS: 'Recomposição de furto/vandalismo',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-FV', urgente: '0',
+        ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 169.62, valorMateriais: 941.39,
+        unidadeNegocio: 'Jau', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '10_D',
+        dataPrevista: '24/03/2027', obsGerais: ''
+      },
+      {
+        id: '5', codigoObra: '', numeroOS: '587488610', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.ZBF', dataCriacao: '24/12/2026',
+        ultimaMudanca: '27/12/2026 10:31', dataConclusao: '',
+        descricaoOS: 'Necessario substituocao de fibra de setor cortada provalvdmente por zeladoria',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-OEM', urgente: '0',
+        ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 169.62, valorMateriais: 676.78,
+        unidadeNegocio: 'CRUZEIRO', tipoSolicitacao: 'Corretiva', tipoSite: '8_L1',
+        dataPrevista: '24/03/2027', obsGerais: ''
+      },
+      {
+        id: '6', codigoObra: '', numeroOS: '587488643', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.IL3', dataCriacao: '24/12/2026',
+        ultimaMudanca: '27/12/2026 10:38', dataConclusao: '',
+        descricaoOS: 'TA 372593027 - OS para substituição de uma fibra LC/LC de 70 metros que está com defeito',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-OEM', urgente: '0',
+        ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 169.62, valorMateriais: 863.37,
+        unidadeNegocio: 'CARAGUATATUBA', tipoSolicitacao: 'Corretiva', tipoSite: '8_L1',
+        dataPrevista: '24/03/2027', obsGerais: ''
+      },
+      {
+        id: '7', codigoObra: '', numeroOS: '587488702', prioridade: 'Alta', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.ABA.CSP.ELTC', dataCriacao: '24/12/2026',
+        ultimaMudanca: '26/12/2026 15:33', dataConclusao: '',
+        descricaoOS: 'Fornecimento e instalação de Transformador queimado.',
+        estadoOS: 'Pendente Gerente Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '1',
+        ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 169.62, valorMateriais: 22050.60,
+        unidadeNegocio: 'SERTAOZINHO', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '8_I',
+        dataPrevista: '24/03/2027', obsGerais: ''
+      },
+      {
+        id: '8', codigoObra: '', numeroOS: '587488932', prioridade: 'Alta', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.MPN', dataCriacao: '27/12/2026',
+        ultimaMudanca: '27/12/2026 20:40', dataConclusao: '',
+        descricaoOS: 'TA 372723726 - SINISTRO Ao chegar ao local foi constatado: porta de acesso íntegra COM CADEADO DANIFICADO, muro/tela sem danos aparentes. Itens furtados/vandalizados: 8x Lances de cabo bipolar 10 mm de 70m TOTALIZANDO 560 METROS; 8x Fibras lc/lc de 100 metros danificadas.',
+        estadoOS: 'Pendente Gerente Aprov. Orçamento', tipoServico: 'COR-FV', urgente: '1',
+        ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 169.62, valorMateriais: 26184.24,
+        unidadeNegocio: 'ASSIS', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1',
+        dataPrevista: '27/03/2027', obsGerais: ''
+      },
+      {
+        id: '9', codigoObra: '', numeroOS: '587488947', prioridade: 'Normal', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'M.SP.OWD', dataCriacao: '27/12/2026',
+        ultimaMudanca: '27/12/2026 15:27', dataConclusao: '',
+        descricaoOS: 'Foram furtados duas vias de cabo PP cobre de 10 mm cada via com 69 m totalizando 138 m furtados',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-FV', urgente: '0',
+        ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 169.62, valorMateriais: 7073.15,
+        unidadeNegocio: 'TAUBATE', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1',
+        dataPrevista: '27/03/2027', obsGerais: ''
+      },
+      {
+        id: '10', codigoObra: '2026766641', numeroOS: '587488227', prioridade: 'Alta', estoque: '',
+        situacaoObra: 'Em Analise', resp: '', medicao: 'Pendente', periodoEX: 'Pendente',
+        tipoDemanda: 'Em Analise', site: 'F.SP.CAS.CE.SAC1.FNC53', dataCriacao: '23/12/2026',
+        ultimaMudanca: '23/12/2026 15:59', dataConclusao: '',
+        descricaoOS: 'NECESSIDADE INSTALAÇÃO/AMPLIAÇÃO SPLIT NO 2º ANDAR TX, DEVIDO AO AUMENTO DE CARGA TERMICA E AMPLIAÇÃO DE EQUIPAMENTOS, A INSTALAÇÃO SE FAZ NECESSÁRIO PARA GARANTIR O BOM FUNCIONAMENTO, POIS EXISTE HISTORICO DE ALARMES GERADOS PELA FALTA DOS MESMOS.',
+        estadoOS: 'Pendente ao Coordenador Aprov. Orçamento', tipoServico: 'COR-SE', urgente: '1',
+        ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 169.62, valorMateriais: 59665.53,
+        unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2',
+        dataPrevista: '23/03/2027', obsGerais: ''
+      },
+      // Additional Realistic Records (Produção Prisma / VIVO, Estoque / TEL, and historical Medição months)
+      { id: '11', codigoObra: '2026751001', numeroOS: '587401122', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.01', dataCriacao: '02/12/2026', ultimaMudanca: '15/12/2026', dataConclusao: '15/12/2026', descricaoOS: 'Substituição de bancos de baterias estacionárias 48V.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 4500.00, valorMateriais: 82500.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B1', dataPrevista: '20/12/2026', obsGerais: 'Relatório fotográfico enviado.' },
+      { id: '12', codigoObra: '2026751002', numeroOS: '587401189', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.TAU.04', dataCriacao: '04/12/2026', ultimaMudanca: '18/12/2026', dataConclusao: '18/12/2026', descricaoOS: 'Readequação de aterramento e SPDA no site Taubaté.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 2100.00, valorMateriais: 44800.00, unidadeNegocio: 'Taubate', tipoSolicitacao: 'SPDA/ATERRAMENTO', tipoSite: '8_L1', dataPrevista: '22/12/2026', obsGerais: '' },
+      { id: '13', codigoObra: '2026751003', numeroOS: '587401250', prioridade: 'Alta', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.BRU.09', dataCriacao: '05/12/2026', ultimaMudanca: '12/12/2026', dataConclusao: '', descricaoOS: 'Instalação de novo sistema de climatização redundante sala TX.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-SE', urgente: '1', ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 3200.00, valorMateriais: 78500.00, unidadeNegocio: 'Bauru', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '30/12/2026', obsGerais: 'Equipe programada.' },
+      { id: '14', codigoObra: '2026751004', numeroOS: '587401301', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.BRU.12', dataCriacao: '01/12/2026', ultimaMudanca: '14/12/2026', dataConclusao: '14/12/2026', descricaoOS: 'Recuperação de muro e concertina após tentativa de invasão.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 1850.00, valorMateriais: 52300.00, unidadeNegocio: 'Bauru', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '15/12/2026', obsGerais: '' },
+      { id: '15', codigoObra: '2026751005', numeroOS: '587401412', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SOR.02', dataCriacao: '03/12/2026', ultimaMudanca: '19/12/2026', dataConclusao: '19/12/2026', descricaoOS: 'Manutenção corretiva em grupo gerador 150kVA.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD15', coordenador: 'Roberto', valorBaremo: 3400.00, valorMateriais: 91200.00, unidadeNegocio: 'Sorocaba', tipoSolicitacao: 'GMG', tipoSite: '2_B1', dataPrevista: '20/12/2026', obsGerais: '' },
+      { id: '16', codigoObra: '2026751006', numeroOS: '587401488', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.ITV.03', dataCriacao: '07/12/2026', ultimaMudanca: '14/12/2026', dataConclusao: '', descricaoOS: 'Substituição de cabos de alimentação elétrica danificados.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD15', coordenador: 'Roberto', valorBaremo: 1500.00, valorMateriais: 48900.00, unidadeNegocio: 'Itapetininga', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '05/01/2027', obsGerais: '' },
+      { id: '17', codigoObra: '2026751007', numeroOS: '587401520', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.05', dataCriacao: '02/12/2026', ultimaMudanca: '16/12/2026', dataConclusao: '16/12/2026', descricaoOS: 'Instalação de transformador de média tensão 75kVA.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-SE', urgente: '1', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 4200.00, valorMateriais: 88700.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '2_B1', dataPrevista: '18/12/2026', obsGerais: '' },
+      { id: '18', codigoObra: '2026751008', numeroOS: '587401601', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJR.01', dataCriacao: '06/12/2026', ultimaMudanca: '20/12/2026', dataConclusao: '20/12/2026', descricaoOS: 'Modernização de quadro de distribuição QDG e disjuntores.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD17', coordenador: 'Kowaski', valorBaremo: 3100.00, valorMateriais: 74500.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B2', dataPrevista: '22/12/2026', obsGerais: '' },
+      { id: '19', codigoObra: '2026751009', numeroOS: '587401690', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.SJR.08', dataCriacao: '10/12/2026', ultimaMudanca: '19/12/2026', dataConclusao: '', descricaoOS: 'Troca de baterias de lítio rack principal.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD17', coordenador: 'Kowaski', valorBaremo: 1900.00, valorMateriais: 39400.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'ENERGIA', tipoSite: '8_I', dataPrevista: '08/01/2027', obsGerais: '' },
+      { id: '20', codigoObra: '2026751010', numeroOS: '587401744', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PPP.02', dataCriacao: '04/12/2026', ultimaMudanca: '17/12/2026', dataConclusao: '17/12/2026', descricaoOS: 'Reparo em torre estaiada e substituição de sinalização noturna.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD18', coordenador: 'Matheus', valorBaremo: 2600.00, valorMateriais: 61800.00, unidadeNegocio: 'Presidente Prudente', tipoSolicitacao: 'TORRE/ESTRUTURA', tipoSite: '8_L1', dataPrevista: '20/12/2026', obsGerais: '' },
+      { id: '21', codigoObra: '2026751011', numeroOS: '587401802', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.07', dataCriacao: '08/12/2026', ultimaMudanca: '16/12/2026', dataConclusao: '', descricaoOS: 'Ampliação de capacidade elétrica e cabeamento 35mm.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 2800.00, valorMateriais: 92400.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B1', dataPrevista: '10/01/2027', obsGerais: '' },
+      { id: '22', codigoObra: '2026751012', numeroOS: '587401899', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.11', dataCriacao: '01/12/2026', ultimaMudanca: '11/12/2026', dataConclusao: '11/12/2026', descricaoOS: 'Instalação de 2 unidades evaporadoras split piso-teto 60k BTUs.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-SE', urgente: '1', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 3900.00, valorMateriais: 112000.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '15/12/2026', obsGerais: '' },
+      { id: '23', codigoObra: '2026751013', numeroOS: '587401950', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.03', dataCriacao: '03/12/2026', ultimaMudanca: '18/12/2026', dataConclusao: '18/12/2026', descricaoOS: 'Reforma de estrada de acesso e drenagem pluvial no morro.', estadoOS: 'Executada - Aguardando Aprovação VIVO', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 3500.00, valorMateriais: 98200.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '20/12/2026', obsGerais: '' },
+      { id: '24', codigoObra: '2026751014', numeroOS: '587401988', prioridade: 'Normal', estoque: 'Sim', situacaoObra: 'Aprovada', resp: 'TEL', medicao: 'Dez/2026', periodoEX: 'Dez/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.09', dataCriacao: '09/12/2026', ultimaMudanca: '21/12/2026', dataConclusao: '', descricaoOS: 'Substituição de cabos de fibra óptica aérea rompidos.', estadoOS: 'Aprovada - Aguardando Execução TEL', tipoServico: 'COR-FV', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 1700.00, valorMateriais: 34500.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '12/01/2027', obsGerais: '' },
+      // Historical months (Nov/2026, Out/2026, Set/2026) for Monthly Evolution Chart
+      { id: '25', codigoObra: '2026740101', numeroOS: '587311001', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.05', dataCriacao: '05/11/2026', ultimaMudanca: '22/11/2026', dataConclusao: '22/11/2026', descricaoOS: 'Adequação elétrica quadro de energia central.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 4200.00, valorMateriais: 145000.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B1', dataPrevista: '25/11/2026', obsGerais: '' },
+      { id: '26', codigoObra: '2026740102', numeroOS: '587311050', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.BRU.03', dataCriacao: '03/11/2026', ultimaMudanca: '19/11/2026', dataConclusao: '19/11/2026', descricaoOS: 'Substituição de sistema de climatização sala de força.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD14', coordenador: 'Matheus', valorBaremo: 3800.00, valorMateriais: 132000.00, unidadeNegocio: 'Bauru', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '20/11/2026', obsGerais: '' },
+      { id: '27', codigoObra: '2026740103', numeroOS: '587311102', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.SOR.08', dataCriacao: '08/11/2026', ultimaMudanca: '25/11/2026', dataConclusao: '25/11/2026', descricaoOS: 'Manutenção preventiva e corretiva em GMG 220kVA.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD15', coordenador: 'Roberto', valorBaremo: 3600.00, valorMateriais: 118500.00, unidadeNegocio: 'Sorocaba', tipoSolicitacao: 'GMG', tipoSite: '2_B1', dataPrevista: '28/11/2026', obsGerais: '' },
+      { id: '28', codigoObra: '2026740104', numeroOS: '587311180', prioridade: 'Alta', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.02', dataCriacao: '02/11/2026', ultimaMudanca: '21/11/2026', dataConclusao: '21/11/2026', descricaoOS: 'Recomposição total de furto de cabos PP 35mm.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-FV', urgente: '1', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 4100.00, valorMateriais: 164000.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '22/11/2026', obsGerais: '' },
+      { id: '29', codigoObra: '2026740105', numeroOS: '587311220', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.01', dataCriacao: '01/11/2026', ultimaMudanca: '18/11/2026', dataConclusao: '18/11/2026', descricaoOS: 'Instalação de banco de baterias lítio 48V.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 5200.00, valorMateriais: 189000.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B1', dataPrevista: '20/11/2026', obsGerais: '' },
+      { id: '30', codigoObra: '2026740106', numeroOS: '587311300', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Nov/2026', periodoEX: 'Nov/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.01', dataCriacao: '04/11/2026', ultimaMudanca: '23/11/2026', dataConclusao: '23/11/2026', descricaoOS: 'Recuperação de acesso crítico após chuvas intensas.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 3300.00, valorMateriais: 121000.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'ESTRADA DE ACESSO', tipoSite: '10_E', dataPrevista: '25/11/2026', obsGerais: '' },
+      // Out/2026
+      { id: '31', codigoObra: '2026730101', numeroOS: '587201100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.10', dataCriacao: '04/10/2026', ultimaMudanca: '20/10/2026', dataConclusao: '20/10/2026', descricaoOS: 'Instalação de ar condicionado split inverter 36k.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 3100.00, valorMateriais: 138000.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '25/10/2026', obsGerais: '' },
+      { id: '32', codigoObra: '2026730102', numeroOS: '587201150', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.SJR.04', dataCriacao: '06/10/2026', ultimaMudanca: '24/10/2026', dataConclusao: '24/10/2026', descricaoOS: 'Troca de transformador de energia e SPDA.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD17', coordenador: 'Kowaski', valorBaremo: 4400.00, valorMateriais: 152000.00, unidadeNegocio: 'São José do Rio Preto', tipoSolicitacao: 'INFRA-MOVEL', tipoSite: '2_B1', dataPrevista: '26/10/2026', obsGerais: '' },
+      { id: '33', codigoObra: '2026730103', numeroOS: '587201200', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.PPP.05', dataCriacao: '09/10/2026', ultimaMudanca: '26/10/2026', dataConclusao: '26/10/2026', descricaoOS: 'Adequação de gradil e concertina perimetral.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-FV', urgente: '0', ddd: 'DDD18', coordenador: 'Matheus', valorBaremo: 2900.00, valorMateriais: 109000.00, unidadeNegocio: 'Presidente Prudente', tipoSolicitacao: 'FURTO/VANDALISMO', tipoSite: '8_L1', dataPrevista: '28/10/2026', obsGerais: '' },
+      { id: '34', codigoObra: '2026730104', numeroOS: '587201280', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Out/2026', periodoEX: 'Out/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.04', dataCriacao: '02/10/2026', ultimaMudanca: '19/10/2026', dataConclusao: '19/10/2026', descricaoOS: 'Upgrade de retificador e banco de baterias.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 4800.00, valorMateriais: 175000.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B1', dataPrevista: '22/10/2026', obsGerais: '' },
+      // Set/2026
+      { id: '35', codigoObra: '2026720101', numeroOS: '587101100', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.SJC.02', dataCriacao: '03/09/2026', ultimaMudanca: '18/09/2026', dataConclusao: '18/09/2026', descricaoOS: 'Manutenção corretiva de climatização e limpeza de dutos.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'DDD12', coordenador: 'Roberto', valorBaremo: 3200.00, valorMateriais: 128000.00, unidadeNegocio: 'São José dos Campos', tipoSolicitacao: 'CLIMATIZAÇÃO', tipoSite: '2_B2', dataPrevista: '20/09/2026', obsGerais: '' },
+      { id: '36', codigoObra: '2026720102', numeroOS: '587101150', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.RBP.09', dataCriacao: '05/09/2026', ultimaMudanca: '22/09/2026', dataConclusao: '22/09/2026', descricaoOS: 'Troca de disjuntores e reforma de QGBT.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'DDD16', coordenador: 'Kowaski', valorBaremo: 3900.00, valorMateriais: 141000.00, unidadeNegocio: 'Ribeirão Preto', tipoSolicitacao: 'ENERGIA', tipoSite: '2_B1', dataPrevista: '25/09/2026', obsGerais: '' },
+      { id: '37', codigoObra: '2026720103', numeroOS: '587101210', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.PAA.06', dataCriacao: '08/09/2026', ultimaMudanca: '25/09/2026', dataConclusao: '25/09/2026', descricaoOS: 'Reforma estrutural e pintura de torre.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-OEM', urgente: '0', ddd: 'PAA', coordenador: 'Marcio', valorBaremo: 4100.00, valorMateriais: 119000.00, unidadeNegocio: 'Piracicaba', tipoSolicitacao: 'TORRE/ESTRUTURA', tipoSite: '8_L1', dataPrevista: '28/09/2026', obsGerais: '' },
+      { id: '38', codigoObra: '2026720104', numeroOS: '587101290', prioridade: 'Normal', estoque: '', situacaoObra: 'Concluída', resp: 'VIVO', medicao: 'Set/2026', periodoEX: 'Set/2026', tipoDemanda: 'Normal', site: 'M.SP.CAS.03', dataCriacao: '02/09/2026', ultimaMudanca: '19/09/2026', dataConclusao: '19/09/2026', descricaoOS: 'Instalação de gerador fixo e QTA automático.', estadoOS: 'Medida / Finalizada', tipoServico: 'COR-SE', urgente: '0', ddd: 'CAS', coordenador: 'Fabio', valorBaremo: 5600.00, valorMateriais: 162000.00, unidadeNegocio: 'Campinas', tipoSolicitacao: 'GMG', tipoSite: '2_B1', dataPrevista: '24/09/2026', obsGerais: '' },
+    ];
+
+    // Classify status cleanly without mentioning "(coluna F)" etc.
+    const classifyRow = (row) => {
+      const resp = (row.resp || '').toUpperCase().trim();
+      const est = (row.estadoOS || '').toLowerCase();
+      const sit = (row.situacaoObra || '').toLowerCase();
+      if (resp === 'VIVO') return 'PRISMA';
+      if (resp === 'TEL' || row.estoque === 'Sim' || est.includes('aprovada')) return 'ESTOQUE';
+      return 'SEM_APROVACAO';
+    };
+
+    const getRowTotal = (row) => (Number(row.valorBaremo) || 0) + (Number(row.valorMateriais) || 0);
+
+    const MONTH_ORDER = {
+      'Set/2026': 1, 'Out/2026': 2, 'Nov/2026': 3, 'Dez/2026': 4, 'Jan/2027': 5, 'Pendente': 99
+    };
+
+    function App() {
+      const [darkMode, setDarkMode] = useState(false);
+      const [activeTab, setActiveTab] = useState('gerencial'); // 'gerencial' | 'analitico'
+      const [data, setData] = useState(INITIAL_DATA);
+      const [lastSync, setLastSync] = useState('28/12/2026 15:30');
+      const [toast, setToast] = useState(null);
+
+      // Global Filters
+      const [filterMedicao, setFilterMedicao] = useState('Todos');
+      const [filterDDD, setFilterDDD] = useState('Todos');
+      const [filterCoord, setFilterCoord] = useState('Todos');
+
+      // Analitico Filters
+      const [searchQuery, setSearchQuery] = useState('');
+      const [statusPill, setStatusPill] = useState('TODAS'); // TODAS | PRISMA | SEM_APROVACAO | ESTOQUE
+      const [sortConfig, setSortConfig] = useState({ key: 'valorTotal', direction: 'desc' });
+      const [dddSort, setDddSort] = useState({ key: 'total', direction: 'desc' });
+
+      // Export dropdown
+      const [exportMenuOpen, setExportMenuOpen] = useState(false);
+
+      // Selected Row Modal
+      const [selectedRow, setSelectedRow] = useState(null);
+      const [editForm, setEditForm] = useState({});
+
+      const fileInputRef = useRef(null);
+
+      useEffect(() => {
+        if (darkMode) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      }, [darkMode]);
+
+      const showToast = (msg, type = 'success') => {
+        setToast({ msg, type });
+        setTimeout(() => setToast(null), 3500);
+      };
+
+      // --- Unique Filter Options ---
+      const medicaoOptions = useMemo(() => {
+        const set = new Set(data.map(r => r.medicao || 'Pendente'));
+        return ['Todos', ...Array.from(set).sort((a, b) => (MONTH_ORDER[a] || 50) - (MONTH_ORDER[b] || 50))];
+      }, [data]);
+
+      const dddOptions = useMemo(() => {
+        const set = new Set(data.map(r => r.ddd).filter(Boolean));
+        return ['Todos', ...Array.from(set).sort()];
+      }, [data]);
+
+      const coordOptions = useMemo(() => {
+        const set = new Set(data.map(r => r.coordenador).filter(Boolean));
+        return ['Todos', ...Array.from(set).sort()];
+      }, [data]);
+
+      // --- Filtered Data ---
+      const filteredData = useMemo(() => {
+        return data.filter(row => {
+          if (filterMedicao !== 'Todos' && (row.medicao || 'Pendente') !== filterMedicao) return false;
+          if (filterDDD !== 'Todos' && row.ddd !== filterDDD) return false;
+          if (filterCoord !== 'Todos' && row.coordenador !== filterCoord) return false;
+          return true;
+        });
+      }, [data, filterMedicao, filterDDD, filterCoord]);
+
+      // --- KPI Calculations ---
+      const kpis = useMemo(() => {
+        let totalVal = 0, totalQty = filteredData.length;
+        let prismaVal = 0, prismaQty = 0;
+        let semAprovVal = 0, semAprovQty = 0;
+        let estoqueVal = 0, estoqueQty = 0;
+
+        filteredData.forEach(r => {
+          const val = getRowTotal(r);
+          totalVal += val;
+          const status = classifyRow(r);
+          if (status === 'PRISMA') { prismaVal += val; prismaQty++; }
+          else if (status === 'ESTOQUE') { estoqueVal += val; estoqueQty++; }
+          else { semAprovVal += val; semAprovQty++; }
+        });
+
+        const uniqueDDDs = filterDDD === 'Todos'
+          ? Math.max(1, new Set(filteredData.map(r => r.ddd).filter(Boolean)).size)
+          : 1;
+        const meta = uniqueDDDs * 125000;
+        const metaPct = meta > 0 ? (totalVal / meta) * 100 : 0;
+        const metaVar = totalVal - meta;
+
+        return {
+          totalVal, totalQty,
+          prismaVal, prismaQty, prismaPct: totalVal > 0 ? (prismaVal / totalVal) * 100 : 0,
+          semAprovVal, semAprovQty, semAprovPct: totalVal > 0 ? (semAprovVal / totalVal) * 100 : 0,
+          estoqueVal, estoqueQty,
+          meta, metaPct, metaVar, uniqueDDDs
+        };
+      }, [filteredData, filterDDD]);
+
+      // --- Chart 1: Evolução Mensal de Produção (uses DDD & Coord filters, ignoring Medição so trend is always visible) ---
+      const monthlyData = useMemo(() => {
+        const base = data.filter(row => {
+          if (filterDDD !== 'Todos' && row.ddd !== filterDDD) return false;
+          if (filterCoord !== 'Todos' && row.coordenador !== filterCoord) return false;
+          return true;
+        });
+        const map = {};
+        base.forEach(r => {
+          const m = r.medicao || 'Pendente';
+          if (!map[m]) map[m] = { mes: m, total: 0, prisma: 0, estoque: 0, semAprovacao: 0, qty: 0 };
+          const val = getRowTotal(r);
+          map[m].total += val;
+          map[m].qty += 1;
+          const st = classifyRow(r);
+          if (st === 'PRISMA') map[m].prisma += val;
+          else if (st === 'ESTOQUE') map[m].estoque += val;
+          else map[m].semAprovacao += val;
+        });
+        return Object.values(map).sort((a, b) => (MONTH_ORDER[a.mes] || 50) - (MONTH_ORDER[b.mes] || 50));
+      }, [data, filterDDD, filterCoord]);
+
+      // --- Chart 2 & Bottom Table: Detalhamento por DDD ---
+      const dddSummary = useMemo(() => {
+        const map = {};
+        filteredData.forEach(r => {
+          const ddd = r.ddd || 'N/I';
+          if (!map[ddd]) {
+            map[ddd] = {
+              ddd,
+              coordenador: r.coordenador || '-',
+              qty: 0,
+              prisma: 0,
+              semAprovacao: 0,
+              estoque: 0,
+              total: 0,
+              meta: 125000
+            };
+          }
+          const val = getRowTotal(r);
+          map[ddd].qty += 1;
+          map[ddd].total += val;
+          const st = classifyRow(r);
+          if (st === 'PRISMA') map[ddd].prisma += val;
+          else if (st === 'ESTOQUE') map[ddd].estoque += val;
+          else map[ddd].semAprovacao += val;
+        });
+
+        const arr = Object.values(map).map(item => ({
+          ...item,
+          variacao: item.total - item.meta,
+          atingimento: (item.total / item.meta) * 100
+        }));
+
+        return arr.sort((a, b) => {
+          const dir = dddSort.direction === 'asc' ? 1 : -1;
+          const valA = a[dddSort.key];
+          const valB = b[dddSort.key];
+          if (typeof valA === 'string') return valA.localeCompare(valB) * dir;
+          return (valA - valB) * dir;
+        });
+      }, [filteredData, dddSort]);
+
+      // --- Chart 3: Composição por Status ---
+      const statusComposition = useMemo(() => [
+        { name: 'Produção Prisma (VIVO)', value: kpis.prismaVal, qty: kpis.prismaQty, color: '#10b981' },
+        { name: 'Estoque (Aguard. TEL)', value: kpis.estoqueVal, qty: kpis.estoqueQty, color: '#3b82f6' },
+        { name: 'Sem Aprovação', value: kpis.semAprovVal, qty: kpis.semAprovQty, color: '#f59e0b' },
+      ], [kpis]);
+
+      // --- Chart 4: Produção por Coordenador ---
+      const coordSummary = useMemo(() => {
+        const map = {};
+        filteredData.forEach(r => {
+          const c = r.coordenador || 'Sem Coord.';
+          if (!map[c]) map[c] = { name: c, total: 0, qty: 0 };
+          map[c].total += getRowTotal(r);
+          map[c].qty += 1;
+        });
+        return Object.values(map).sort((a, b) => b.total - a.total);
+      }, [filteredData]);
+
+      // --- Analítico Table Data ---
+      const analiticoRows = useMemo(() => {
+        let rows = filteredData.map(r => ({
+          ...r,
+          statusCat: classifyRow(r),
+          valorTotal: getRowTotal(r)
+        }));
+
+        if (statusPill !== 'TODAS') {
+          rows = rows.filter(r => r.statusCat === statusPill);
+        }
+
+        if (searchQuery.trim() !== '') {
+          const q = searchQuery.toLowerCase();
+          rows = rows.filter(r =>
+            String(r.numeroOS || '').toLowerCase().includes(q) ||
+            String(r.site || '').toLowerCase().includes(q) ||
+            String(r.descricaoOS || '').toLowerCase().includes(q) ||
+            String(r.codigoObra || '').toLowerCase().includes(q)
+          );
+        }
+
+        return rows.sort((a, b) => {
+          const dir = sortConfig.direction === 'asc' ? 1 : -1;
+          const vA = a[sortConfig.key] ?? '';
+          const vB = b[sortConfig.key] ?? '';
+          if (typeof vA === 'number' && typeof vB === 'number') return (vA - vB) * dir;
+          return String(vA).localeCompare(String(vB)) * dir;
+        });
+      }, [filteredData, statusPill, searchQuery, sortConfig]);
+
+      const toggleSort = (key) => {
+        setSortConfig(prev => ({
+          key,
+          direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc'
+        }));
+      };
+
+      const toggleDddSort = (key) => {
+        setDddSort(prev => ({
+          key,
+          direction: prev.key === key && prev.direction === 'desc' ? 'asc' : 'desc'
+        }));
+      };
+
+      // --- Import XLSX / CSV ---
+      const handleFileUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          try {
+            const bstr = evt.target.result;
+            const wb = XLSX.read(bstr, { type: 'binary' });
+            const wsname = wb.SheetNames[0];
+            const ws = wb.Sheets[wsname];
+            const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
+
+            if (!json.length) {
+              showToast('O arquivo selecionado está vazio.', 'error');
+              return;
+            }
+
+            const mapped = json.map((row, idx) => {
+              // Flexible column matching for real user spreadsheet headers
+              const get = (...keys) => {
+                for (const k of keys) {
+                  const found = Object.keys(row).find(rk => rk.toLowerCase().trim() === k.toLowerCase().trim());
+                  if (found !== undefined && row[found] !== '') return row[found];
+                }
+                return '';
+              };
+
+              return {
+                id: `imp-${idx}-${Date.now()}`,
+                codigoObra: String(get('Codigo de obra', 'Código de obra', 'Codigo Obra')),
+                numeroOS: String(get('Número OS', 'Numero OS', 'OS', 'N° OS')),
+                prioridade: String(get('Prioridade') || 'Normal'),
+                estoque: String(get('Estoque')),
+                situacaoObra: String(get('Situação da Obra', 'Situacao da Obra') || 'Em Analise'),
+                resp: String(get('Resp', 'Responsável', 'Responsavel')),
+                medicao: String(get('Medição', 'Medicao') || 'Pendente'),
+                periodoEX: String(get('Periodo EX') || 'Pendente'),
+                tipoDemanda: String(get('Tipo de Demanda') || 'Normal'),
+                site: String(get('Site')),
+                dataCriacao: String(get('Data Criação', 'Data Criacao')),
+                ultimaMudanca: String(get('Data da ultima mudança de estado')),
+                dataConclusao: String(get('Data/Hora de Conclusão')),
+                descricaoOS: String(get('Descrição OS', 'Descricao OS')),
+                estadoOS: String(get('Denominação Estado OS', 'Estado OS')),
+                tipoServico: String(get('Tipo de Serviço', 'Tipo de Servico')),
+                urgente: String(get('Urgente') || '0'),
+                ddd: String(get('DDD') || 'N/I'),
+                coordenador: String(get('Coordenadores', 'Coordenador') || 'N/I'),
+                valorBaremo: parseBRL(get('Valor Ponto Baremo', 'Baremo')),
+                valorMateriais: parseBRL(get('Valor Materiais Externos', 'Materiais')),
+                unidadeNegocio: String(get('Denominação Unidade Negócio', 'Unidade Negócio')),
+                tipoSolicitacao: String(get('Denominação Tipo de Solicitação Serviço', 'Tipo Solicitação')),
+                tipoSite: String(get('Tipo de Site')),
+                dataPrevista: String(get('Data Prevista')),
+                obsGerais: ''
+              };
+            }).filter(r => r.numeroOS || r.site);
+
+            setData(mapped);
+            const now = new Date();
+            setLastSync(`${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`);
+            showToast(`${mapped.length} registros importados com sucesso!`);
+          } catch (err) {
+            console.error(err);
+            showToast('Erro ao ler o arquivo XLSX/CSV.', 'error');
+          }
+        };
+        reader.readAsBinaryString(file);
+        e.target.value = '';
+      };
+
+      // --- Export XLSX (Resumo Gerencial + Gráficos + Aba Analítico) ---
+      const handleExportExcel = () => {
+        try {
+          const wb = XLSX.utils.book_new();
+
+          // Sheet 1: Resumo por DDD
+          const dddSheetData = dddSummary.map(d => ({
+            'DDD': d.ddd,
+            'Coordenador': d.coordenador,
+            'Qtde O.S.': d.qty,
+            'Produção Prisma (R$)': d.prisma,
+            'Sem Aprovação (R$)': d.semAprovacao,
+            'Estoque (R$)': d.estoque,
+            'Total (R$)': d.total,
+            'Meta (R$)': d.meta,
+            'Variação (R$)': d.variacao,
+            'Atingimento (%)': Number(d.atingimento.toFixed(1)),
+            'Situação': d.variacao >= 0 ? 'Acima da Meta' : 'Abaixo da Meta'
+          }));
+          const wsDDD = XLSX.utils.json_to_sheet(dddSheetData);
+          XLSX.utils.book_append_sheet(wb, wsDDD, 'Resumo DDD e Metas');
+
+          // Sheet 2: Evolução Mensal
+          const monthSheetData = monthlyData.map(m => ({
+            'Mês / Medição': m.mes,
+            'Qtde O.S.': m.qty,
+            'Produção Prisma (R$)': m.prisma,
+            'Estoque (R$)': m.estoque,
+            'Sem Aprovação (R$)': m.semAprovacao,
+            'Total (R$)': m.total
+          }));
+          const wsMonth = XLSX.utils.json_to_sheet(monthSheetData);
+          XLSX.utils.book_append_sheet(wb, wsMonth, 'Evolução Mensal');
+
+          // Sheet 3: Analítico Completo
+          const analiticoSheetData = analiticoRows.map(r => ({
+            'Número OS': r.numeroOS,
+            'Código de Obra': r.codigoObra,
+            'Site': r.site,
+            'DDD': r.ddd,
+            'Coordenador': r.coordenador,
+            'Medição': r.medicao,
+            'Tipo de Serviço': r.tipoServico,
+            'Estado OS': r.estadoOS,
+            'Resp': r.resp || 'Pendente',
+            'Valor Baremo (R$)': r.valorBaremo,
+            'Valor Materiais (R$)': r.valorMateriais,
+            'Valor Total FAT-B (R$)': r.valorTotal,
+            'Situação Classificada': r.statusCat === 'PRISMA' ? 'Produção Prisma' : r.statusCat === 'ESTOQUE' ? 'Estoque' : 'Sem Aprovação',
+            'Descrição OS': r.descricaoOS
+          }));
+          const wsAnalitico = XLSX.utils.json_to_sheet(analiticoSheetData);
+          XLSX.utils.book_append_sheet(wb, wsAnalitico, 'Analítico OS');
+
+          XLSX.writeFile(wb, `Portal_Producao_SPI_FAT-B_${new Date().toISOString().slice(0, 10)}.xlsx`);
+          setExportMenuOpen(false);
+          showToast('Relatório Excel exportado com 3 abas!');
+        } catch (err) {
+          showToast('Erro ao exportar Excel.', 'error');
+        }
+      };
+
+      // --- Modal Handlers ---
+      const openModal = (row) => {
+        setSelectedRow(row);
+        setEditForm({
+          dataPrevista: row.dataPrevista || '',
+          medicao: row.medicao || 'Pendente',
+          resp: row.resp || '',
+          situacaoObra: row.situacaoObra || 'Em Analise',
+          obsGerais: row.obsGerais || ''
+        });
+      };
+
+      const saveModalChanges = () => {
+        setData(prev => prev.map(r => r.id === selectedRow.id ? { ...r, ...editForm } : r));
+        setSelectedRow(null);
+        showToast(`O.S. ${selectedRow.numeroOS} atualizada com sucesso!`);
+      };
+
+      // --- Status Badge Helper ---
+      const renderStatusBadge = (statusCat) => {
+        if (statusCat === 'PRISMA') {
+          return <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 whitespace-nowrap">Produção Prisma</span>;
+        }
+        if (statusCat === 'ESTOQUE') {
+          return <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 whitespace-nowrap">Estoque (TEL)</span>;
+        }
+        return <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 whitespace-nowrap">Sem Aprovação</span>;
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          {/* Hidden File Input for XLSX Upload */}
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept=".xlsx,.xls,.csv"
+            className="hidden"
+            onChange={handleFileUpload}
+          />
+
+          {/* Toast Notification */}
+          {toast && (
+            <div className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white transition-all ${toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'}`}>
+              <Icon name={toast.type === 'error' ? 'alert-circle' : 'check-circle-2'} className="w-5 h-5" />
+              <span>{toast.msg}</span>
+            </div>
+          )}
+
+          {/* 1. TOP HEADER (Dark Navy) */}
+          <header className="bg-navy-900 text-white shadow-md border-b border-slate-800 no-print">
+            <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              {/* Brand */}
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg">
+                  <Icon name="bar-chart-3" className="w-6 h-6 text-white" />
+                </div>
+                <div>
+                  <h1 className="text-lg sm:text-xl font-extrabold tracking-tight leading-tight">
+                    PRODUÇÃO SPI <span className="text-blue-400">(FAT-B)</span>
+                  </h1>
+                  <p className="text-xs text-slate-300">
+                    Contrato Vivo • Gestão à Vista & Acompanhamento Gerencial • Atualização Diária
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Controls */}
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <div className="text-right hidden lg:block mr-2">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Última Sincronização</div>
+                  <div className="text-xs font-bold text-emerald-400">{lastSync}</div>
+                </div>
+
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
+                >
+                  <Icon name="upload-cloud" className="w-4 h-4" />
+                  <span>Sincronizar / Importar XLSX</span>
+                </button>
+
+                {/* Theme Toggle */}
+                <button
+                  onClick={() => setDarkMode(!darkMode)}
+                  title="Alternar Tema Claro / Escuro"
+                  className="p-2 rounded-lg bg-navy-800 hover:bg-navy-700 border border-slate-700 text-amber-300 dark:text-blue-300 transition cursor-pointer"
+                >
+                  <Icon name={darkMode ? 'sun' : 'moon'} className="w-4 h-4" />
+                </button>
+
+                {/* Export Dropdown */}
+                <div className="relative">
+                  <button
+                    onClick={() => setExportMenuOpen(!exportMenuOpen)}
+                    className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition cursor-pointer"
+                  >
+                    <Icon name="download" className="w-4 h-4" />
+                    <span>Exportar</span>
+                    <Icon name="chevron-down" className="w-3.5 h-3.5" />
+                  </button>
+                  {exportMenuOpen && (
+                    <div className="absolute right-0 mt-2 w-52 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 z-40">
+                      <button
+                        onClick={handleExportExcel}
+                        className="w-full px-4 py-2.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2.5"
+                      >
+                        <Icon name="file-spreadsheet" className="w-4 h-4 text-emerald-600" />
+                        Excel (.xlsx) - 3 Abas
+                      </button>
+                      <button
+                        onClick={() => { setExportMenuOpen(false); window.print(); }}
+                        className="w-full px-4 py-2.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-2.5"
+                      >
+                        <Icon name="printer" className="w-4 h-4 text-blue-600" />
+                        Imprimir / Salvar PDF
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </header>
+
+          {/* 2. SUB-HEADER NAVIGATION & GLOBAL FILTERS */}
+          <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm no-print">
+            <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              {/* Tabs */}
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setActiveTab('gerencial')}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'gerencial'
+                      ? 'bg-navy-900 text-white dark:bg-blue-600 shadow'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Icon name="layout-dashboard" className="w-4 h-4" />
+                  Visão Gerencial
+                </button>
+                <button
+                  onClick={() => setActiveTab('analitico')}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    activeTab === 'analitico'
+                      ? 'bg-navy-900 text-white dark:bg-blue-600 shadow'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Icon name="table-2" className="w-4 h-4" />
+                  Analítico ({analiticoRows.length})
+                </button>
+              </div>
+
+              {/* Global Filters */}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">Mês / Medição:</label>
+                  <select
+                    value={filterMedicao}
+                    onChange={(e) => setFilterMedicao(e.target.value)}
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {medicaoOptions.map(m => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">DDD:</label>
+                  <select
+                    value={filterDDD}
+                    onChange={(e) => setFilterDDD(e.target.value)}
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {dddOptions.map(d => <option key={d} value={d}>{d === 'Todos' ? 'Todos os DDDs' : d}</option>)}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">Coordenador:</label>
+                  <select
+                    value={filterCoord}
+                    onChange={(e) => setFilterCoord(e.target.value)}
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {coordOptions.map(c => <option key={c} value={c}>{c === 'Todos' ? 'Todos Coordenadores' : c}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. MAIN CONTENT */}
+          <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+
+            {/* ============== TAB 1: VISÃO GERENCIAL ============== */}
+            {activeTab === 'gerencial' && (
+              <>
+                {/* 5 KPI Cards Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                  {/* Card 1: Produção Total (Dark Hero) */}
+                  <div className="bg-navy-900 dark:bg-gradient-to-br dark:from-blue-900 dark:to-navy-900 text-white rounded-2xl p-4 shadow-md border border-slate-800 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-300">Produção Total</span>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-200 border border-blue-400/30">Base Filtrada</span>
+                    </div>
+                    <div className="text-2xl font-extrabold tracking-tight">{formatBRL(kpis.totalVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-300">
+                      <span className="font-semibold text-white">{kpis.totalQty} O.S.</span>
+                      <span>Baremo + Materiais</span>
+                    </div>
+                  </div>
+
+                  {/* Card 2: Produção Prisma (VIVO) */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Produção Prisma</span>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
+                        {kpis.prismaPct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.prismaVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">{kpis.prismaQty} O.S.</span>
+                      <span>Executadas (Resp. VIVO)</span>
+                    </div>
+                  </div>
+
+                  {/* Card 3: Produção Sem Aprovação */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">Sem Aprovação</span>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                        {kpis.semAprovPct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.semAprovVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">{kpis.semAprovQty} O.S.</span>
+                      <span>Aguardando Orçamento</span>
+                    </div>
+                  </div>
+
+                  {/* Card 4: Estoque */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Estoque</span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">Aprov. VIVO</span>
+                    </div>
+                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.estoqueVal)}</div>
+                    <div className="mt-2 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">{kpis.estoqueQty} O.S.</span>
+                      <span>Aguardando Exec. TEL</span>
+                    </div>
+                  </div>
+
+                  {/* Card 5: Meta Mensal (DDD) */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Meta ({kpis.uniqueDDDs} DDD{kpis.uniqueDDDs > 1 ? 's' : ''})</span>
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${kpis.metaPct >= 100 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
+                        {kpis.metaPct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="text-xl font-extrabold text-slate-900 dark:text-white">{formatBRL(kpis.meta)}</div>
+                    <div className="mt-2 flex items-center justify-between text-xs">
+                      <span className={`font-bold ${kpis.metaVar >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {kpis.metaVar >= 0 ? '+' : ''}{formatBRL(kpis.metaVar)}
+                      </span>
+                      <span className="text-slate-400">125k / DDD</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2x2 Charts Grid */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Chart 1: Evolução Mensal de Produção */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
+                    <div className="mb-4">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Evolução Mensal de Produção (R$)</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Histórico consolidado por Mês de Medição</p>
+                    </div>
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={monthlyData} margin={{ top: 10, right: 20, left: 10, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="colorTotal" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.35}/>
+                              <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#334155' : '#e2e8f0'} />
+                          <XAxis dataKey="mes" tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
+                          <YAxis tickFormatter={formatBRLShort} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
+                          <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
+                          <Area type="monotone" dataKey="total" name="Produção Total" stroke="#3b82f6" strokeWidth={2.5} fillOpacity={1} fill="url(#colorTotal)" />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  {/* Chart 2: Produção vs Meta por DDD */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-between mb-4">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Produção vs Meta por DDD</h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Comparativo com a meta mensal de R$ 125.000,00 por DDD</p>
+                      </div>
+                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">Meta: R$ 125k</span>
+                    </div>
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={dddSummary} margin={{ top: 10, right: 20, left: 10, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#334155' : '#e2e8f0'} />
+                          <XAxis dataKey="ddd" tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
+                          <YAxis tickFormatter={formatBRLShort} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
+                          <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
+                          <ReferenceLine y={125000} stroke="#ef4444" strokeDasharray="5 5" strokeWidth={2} />
+                          <Bar dataKey="total" name="Produção Atual" radius={[6, 6, 0, 0]}>
+                            {dddSummary.map((entry, idx) => (
+                              <Cell key={`cell-${idx}`} fill={entry.total >= 125000 ? '#10b981' : '#f87171'} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  {/* Chart 3: Composição por Status */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
+                    <div className="mb-4">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Composição da Produção por Status</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Distribuição financeira entre Prisma, Estoque e Sem Aprovação</p>
+                    </div>
+                    <div className="h-64 w-full flex flex-col sm:flex-row items-center">
+                      <div className="w-full sm:w-3/5 h-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <PieChart>
+                            <Pie data={statusComposition} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={55} outerRadius={85} paddingAngle={3}>
+                              {statusComposition.map((entry, idx) => <Cell key={`pie-${idx}`} fill={entry.color} />)}
+                            </Pie>
+                            <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
+                          </PieChart>
+                        </ResponsiveContainer>
+                      </div>
+                      <div className="w-full sm:w-2/5 space-y-2.5 px-2">
+                        {statusComposition.map((item, idx) => (
+                          <div key={idx} className="flex items-center justify-between text-xs">
+                            <div className="flex items-center gap-2">
+                              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: item.color }}></span>
+                              <span className="font-medium text-slate-700 dark:text-slate-300">{item.name}</span>
+                            </div>
+                            <span className="font-bold text-slate-900 dark:text-white">{item.qty} O.S.</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Chart 4: Produção por Coordenador */}
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-slate-800">
+                    <div className="mb-4">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Produção por Coordenador (R$)</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Volume financeiro acumulado na base filtrada</p>
+                    </div>
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={coordSummary} layout="vertical" margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={darkMode ? '#334155' : '#e2e8f0'} />
+                          <XAxis type="number" tickFormatter={formatBRLShort} tick={{ fontSize: 11, fill: darkMode ? '#94a3b8' : '#475569' }} />
+                          <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fontWeight: 600, fill: darkMode ? '#e2e8f0' : '#334155' }} width={70} />
+                          <Tooltip formatter={(val) => formatBRL(val)} contentStyle={{ backgroundColor: darkMode ? '#1e293b' : '#ffffff', borderColor: darkMode ? '#334155' : '#e2e8f0', borderRadius: 10, fontSize: 12 }} />
+                          <Bar dataKey="total" name="Total (R$)" fill="#6366f1" radius={[0, 6, 6, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bottom Summary Table: Detalhamento Operacional por DDD */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  <div className="bg-navy-900 text-white px-5 py-3 flex items-center justify-between">
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider">Detalhamento Operacional por DDD</h3>
+                    <span className="text-[11px] text-slate-300">Clique no cabeçalho para ordenar</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-slate-800/70 text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                          <th className="px-4 py-3 cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('ddd')}>DDD ⇅</th>
+                          <th className="px-4 py-3 cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('coordenador')}>Coordenador ⇅</th>
+                          <th className="px-4 py-3 text-center cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('qty')}>Qtde O.S. ⇅</th>
+                          <th className="px-4 py-3 text-right cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('prisma')}>Prisma (R$) ⇅</th>
+                          <th className="px-4 py-3 text-right cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('semAprovacao')}>Sem Aprov. (R$) ⇅</th>
+                          <th className="px-4 py-3 text-right cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('estoque')}>Estoque (R$) ⇅</th>
+                          <th className="px-4 py-3 text-right cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('total')}>Total (R$) ⇅</th>
+                          <th className="px-4 py-3 text-right">Meta (R$ 125k)</th>
+                          <th className="px-4 py-3 text-right cursor-pointer hover:text-blue-600" onClick={() => toggleDddSort('variacao')}>Variação (R$) ⇅</th>
+                          <th className="px-4 py-3 text-center">Situação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                        {dddSummary.map((row) => (
+                          <tr key={row.ddd} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
+                            <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">{row.ddd}</td>
+                            <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{row.coordenador}</td>
+                            <td className="px-4 py-3 text-center font-semibold">{row.qty}</td>
+                            <td className="px-4 py-3 text-right text-emerald-600 dark:text-emerald-400 font-semibold">{formatBRL(row.prisma)}</td>
+                            <td className="px-4 py-3 text-right text-amber-600 dark:text-amber-400 font-semibold">{formatBRL(row.semAprovacao)}</td>
+                            <td className="px-4 py-3 text-right text-blue-600 dark:text-blue-400 font-semibold">{formatBRL(row.estoque)}</td>
+                            <td className="px-4 py-3 text-right font-extrabold text-slate-900 dark:text-white">{formatBRL(row.total)}</td>
+                            <td className="px-4 py-3 text-right text-slate-500">{formatBRL(row.meta)}</td>
+                            <td className={`px-4 py-3 text-right font-bold ${row.variacao >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                              {row.variacao >= 0 ? '+' : ''}{formatBRL(row.variacao)}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              {row.variacao >= 0 ? (
+                                <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 whitespace-nowrap">Acima da Meta</span>
+                              ) : (
+                                <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300 whitespace-nowrap">Abaixo da Meta</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* ============== TAB 2: ANALÍTICO ============== */}
+            {activeTab === 'analitico' && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden">
+                {/* Toolbar */}
+                <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                  <div className="relative flex-1 max-w-md">
+                    <span className="absolute inset-y-0 left-3 flex items-center text-slate-400">
+                      <Icon name="search" className="w-4 h-4" />
+                    </span>
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Buscar por Número OS, Site, Descrição ou Cód. Obra..."
+                      className="w-full pl-9 pr-4 py-2 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  {/* Quick Status Pills */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {[
+                      { id: 'TODAS', label: 'Todas' },
+                      { id: 'PRISMA', label: 'Produção Prisma' },
+                      { id: 'SEM_APROVACAO', label: 'Sem Aprovação' },
+                      { id: 'ESTOQUE', label: 'Estoque (TEL)' },
+                    ].map(p => (
+                      <button
+                        key={p.id}
+                        onClick={() => setStatusPill(p.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                          statusPill === p.id
+                            ? 'bg-navy-900 text-white dark:bg-blue-600'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Detailed Table */}
+                <div className="overflow-x-auto max-h-[650px]">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                      <tr>
+                        <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('numeroOS')}>Número OS ⇅</th>
+                        <th className="px-4 py-3">Cód. Obra</th>
+                        <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('site')}>Site ⇅</th>
+                        <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('ddd')}>DDD / Coord. ⇅</th>
+                        <th className="px-4 py-3 cursor-pointer" onClick={() => toggleSort('medicao')}>Medição ⇅</th>
+                        <th className="px-4 py-3">Tipo Serviço</th>
+                        <th className="px-4 py-3">Estado OS</th>
+                        <th className="px-4 py-3 text-center">Resp</th>
+                        <th className="px-4 py-3 text-right cursor-pointer" onClick={() => toggleSort('valorTotal')}>Valor FAT-B ⇅</th>
+                        <th className="px-4 py-3 text-center">Situação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {analiticoRows.map((row) => (
+                        <tr
+                          key={row.id}
+                          onClick={() => openModal(row)}
+                          className="hover:bg-blue-50/70 dark:hover:bg-slate-800/70 cursor-pointer transition"
+                        >
+                          <td className="px-4 py-3 font-extrabold text-blue-600 dark:text-blue-400">{row.numeroOS}</td>
+                          <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{row.codigoObra || '-'}</td>
+                          <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">{row.site}</td>
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-800 dark:text-slate-200">{row.ddd}</div>
+                            <div className="text-[11px] text-slate-500">{row.coordenador}</div>
+                          </td>
+                          <td className="px-4 py-3 font-medium">{row.medicao || 'Pendente'}</td>
+                          <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{row.tipoServico}</td>
+                          <td className="px-4 py-3 max-w-[200px] truncate text-slate-600 dark:text-slate-300" title={row.estadoOS}>{row.estadoOS}</td>
+                          <td className="px-4 py-3 text-center font-bold">{row.resp || '-'}</td>
+                          <td className="px-4 py-3 text-right font-extrabold text-slate-900 dark:text-white">{formatBRL(row.valorTotal)}</td>
+                          <td className="px-4 py-3 text-center">{renderStatusBadge(row.statusCat)}</td>
+                        </tr>
+                      ))}
+                      {analiticoRows.length === 0 && (
+                        <tr>
+                          <td colSpan="10" className="px-4 py-12 text-center text-slate-500">
+                            Nenhuma O.S. encontrada com os filtros selecionados.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </main>
+
+          {/* 4. MODAL AO CLICAR NA LINHA DA O.S. (Inspired by Screenshot 5) */}
+          {selectedRow && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in duration-150">
+                {/* Dark Header */}
+                <div className="bg-navy-900 text-white px-6 py-4 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-indigo-600/30 border border-indigo-400/30 flex items-center justify-center">
+                      <Icon name="shield-check" className="w-5 h-5 text-indigo-300" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-extrabold leading-tight">
+                        {selectedRow.tipoSolicitacao || selectedRow.tipoServico} • {selectedRow.site}
+                      </h2>
+                      <p className="text-xs text-slate-300">
+                        O.S. PRISMA: <span className="font-bold text-white">{selectedRow.numeroOS}</span> • Cód. Obra: <span className="font-bold text-white">{selectedRow.codigoObra || '-'}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setSelectedRow(null)}
+                    className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition cursor-pointer"
+                  >
+                    <Icon name="x" className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+                  {/* Info Summary Card (4-col grid) */}
+                  <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-4 border border-slate-200 dark:border-slate-700 space-y-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Data Criação / Tipo</div>
+                        <div className="text-xs font-bold text-slate-800 dark:text-white mt-0.5">{selectedRow.dataCriacao || '-'} • {selectedRow.tipoServico}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Regional / U.N.</div>
+                        <div className="text-xs font-bold text-slate-800 dark:text-white mt-0.5">{selectedRow.ddd} ({selectedRow.unidadeNegocio || '-'})</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">Estado OS Prisma</div>
+                        <div className="text-xs font-bold text-slate-800 dark:text-white mt-0.5 truncate" title={selectedRow.estadoOS}>{selectedRow.estadoOS}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-slate-400">FAT-B</div>
+                        <div className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400 mt-0.5">{formatBRL(getRowTotal(selectedRow))}</div>
+                      </div>
+                    </div>
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-700">
+                      <div className="text-[10px] font-bold uppercase text-slate-400 mb-1">Descrição da O.S.</div>
+                      <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{selectedRow.descricaoOS || 'Sem descrição informada.'}</p>
+                    </div>
+                  </div>
+
+                  {/* Status / Alert Banner */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center text-amber-600 dark:text-amber-400">
+                        <Icon name="alert-triangle" className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-800 dark:text-amber-200">Responsável Atual: {selectedRow.resp || 'Pendente'}</div>
+                        <div className="text-[11px] text-slate-600 dark:text-amber-300/80">Estoque: {selectedRow.estoque === 'Sim' ? 'Sim (Aprovada Vivo)' : 'Não'}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {selectedRow.urgente === '1' && (
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300">Urgente</span>
+                      )}
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                        Prioridade: {selectedRow.prioridade || 'Normal'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Form: Acompanhamento / Edição Rápida */}
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                      <Icon name="pencil" className="w-3.5 h-3.5" />
+                      Acompanhamento / Edição Rápida
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Data Prevista</label>
+                        <input
+                          type="text"
+                          value={editForm.dataPrevista}
+                          onChange={(e) => setEditForm({ ...editForm, dataPrevista: e.target.value })}
+                          placeholder="DD/MM/AAAA"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Medição</label>
+                        <select
+                          value={editForm.medicao}
+                          onChange={(e) => setEditForm({ ...editForm, medicao: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        >
+                          <option value="Pendente">Pendente</option>
+                          <option value="Set/2026">Set/2026</option>
+                          <option value="Out/2026">Out/2026</option>
+                          <option value="Nov/2026">Nov/2026</option>
+                          <option value="Dez/2026">Dez/2026</option>
+                          <option value="Jan/2027">Jan/2027</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Responsável (Resp)</label>
+                        <select
+                          value={editForm.resp}
+                          onChange={(e) => setEditForm({ ...editForm, resp: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        >
+                          <option value="">Pendente</option>
+                          <option value="VIVO">VIVO (Produção Prisma)</option>
+                          <option value="TEL">TEL (Estoque)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Situação da Obra</label>
+                        <select
+                          value={editForm.situacaoObra}
+                          onChange={(e) => setEditForm({ ...editForm, situacaoObra: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        >
+                          <option value="Em Analise">Em Analise</option>
+                          <option value="Aprovada">Aprovada</option>
+                          <option value="Em Execução">Em Execução</option>
+                          <option value="Concluída">Concluída</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">Observações Gerais</label>
+                      <textarea
+                        rows="3"
+                        value={editForm.obsGerais}
+                        onChange={(e) => setEditForm({ ...editForm, obsGerais: e.target.value })}
+                        placeholder="Anotações gerais sobre o andamento da O.S..."
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                      ></textarea>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="px-6 py-3.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex items-center justify-end gap-2.5">
+                  <button
+                    onClick={() => setSelectedRow(null)}
+                    className="px-4 py-2 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                  <button
+                    onClick={saveModalChanges}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow transition cursor-pointer"
+                  >
+                    <Icon name="save" className="w-4 h-4" />
+                    Salvar Alterações
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
